@@ -71,8 +71,10 @@ static const HID_DESCRIPTOR g_NvtHidDesc = {
 };
 
 typedef struct _NVT_DEV_EXT {
+    volatile void *gcc_va;
     volatile void *tlmm_va;
     volatile void *spi_va;
+    BOOLEAN        clocks_ok;
     PKINTERRUPT    irq_obj;
     KDPC           irq_dpc;
     PIO_WORKITEM   work_item;
@@ -229,10 +231,39 @@ static NTSTATUS NvtPnp(PDEVICE_OBJECT Dev, PIRP Irp) {
     PIO_STACK_LOCATION sl = IoGetCurrentIrpStackLocation(Irp);
 
     if (sl->MinorFunction == IRP_MN_START_DEVICE) {
+        static const uint32_t kQup1Halts[5] = {
+            SM8550_GCC_QUP1_CORE2X_CBCR, SM8550_GCC_QUP1_CORE_CBCR,
+            SM8550_GCC_QUP1_M_AHB_CBCR,  SM8550_GCC_QUP1_S_AHB_CBCR,
+            SM8550_GCC_QUP1_S4_CBCR
+        };
+        const uint32_t kQup1Vote = SM8550_GCC_QUP1_CORE_2X_BIT | SM8550_GCC_QUP1_CORE_BIT |
+                                   SM8550_GCC_QUP1_M_AHB_BIT | SM8550_GCC_QUP1_S_AHB_BIT |
+                                   SM8550_GCC_QUP1_S4_BIT;
+        PHYSICAL_ADDRESS gcc_pa;  gcc_pa.QuadPart  = (LONGLONG)SM8550_PA_GCC;
         PHYSICAL_ADDRESS tlmm_pa; tlmm_pa.QuadPart = (LONGLONG)SM8550_PA_TLMM;
-        PHYSICAL_ADDRESS spi_pa;  spi_pa.QuadPart  = (LONGLONG)SM8550_PA_QUP1_BASE;
+        PHYSICAL_ADDRESS spi_pa;  spi_pa.QuadPart  = (LONGLONG)SM8550_PA_QUP1_SE4_SPI;
+        ext->gcc_va      = MmMapIoSpace(gcc_pa, 0x60000U, MmNonCached);
         ext->tlmm_va     = MmMapIoSpace(tlmm_pa, SM8550_SZ_TLMM, MmNonCached);
-        ext->spi_va      = MmMapIoSpace(spi_pa, SM8550_QUP_SE_STRIDE, MmNonCached);
+        ext->clocks_ok   = geni_vote_clocks(ext->gcc_va, SM8550_GCC_VOTE_1, kQup1Vote, kQup1Halts, 5);
+        if (ext->clocks_ok) {
+            /* Configure TLMM GPIO 44..47 -> qup1_se4 (func 1, 6mA) & GPIO 25 -> input IRQ */
+            if (ext->tlmm_va) {
+                for (uint32_t g = SHENG_GPIO_TOUCH_SPI_MISO; g <= SHENG_GPIO_TOUCH_SPI_CS; g++) {
+                    sm8550_gpio_cfg(ext->tlmm_va, g, 1U, 2U, TLMM_PULL_NONE, FALSE);
+                }
+                sm8550_gpio_cfg(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ, 0U, 0U, TLMM_PULL_UP, FALSE);
+            }
+            ext->spi_va = MmMapIoSpace(spi_pa, SM8550_QUP_SE_STRIDE, MmNonCached);
+            if (ext->spi_va) {
+                uint32_t proto = (mmio_read32(ext->spi_va, GENI_FW_REVISION) >> 8) & 0xFFU;
+                if (proto == GENI_PROTO_SPI) {
+                    geni_setup_fifo_packing(ext->spi_va);
+                } else {
+                    MmUnmapIoSpace((PVOID)ext->spi_va, SM8550_QUP_SE_STRIDE);
+                    ext->spi_va = NULL;
+                }
+            }
+        }
         ext->core        = (struct nvt_touch_core *)ExAllocatePool2(NonPagedPoolNx, sizeof(struct nvt_touch_core), 0x54564E57U);
         ext->scratch_buf = (uint8_t *)ExAllocatePool2(NonPagedPoolNx, NVT_TRANSFER_LEN + 16U, 0x53564E57U);
         ext->rx_buf      = (uint8_t *)ExAllocatePool2(NonPagedPoolNx, NVT_READ_MAX + 16U, 0x52564E57U);
@@ -251,14 +282,16 @@ static NTSTATUS NvtPnp(PDEVICE_OBJECT Dev, PIRP Irp) {
         KeInitializeDpc(&ext->irq_dpc, NvtIrqDpc, Dev);
         ext->work_item = IoAllocateWorkItem(Dev);
 
-        IO_CONNECT_INTERRUPT_PARAMETERS p;
-        for (size_t i = 0; i < sizeof(p); i++) ((uint8_t *)&p)[i] = 0;
-        p.Version = CONNECT_LINE_BASED;
-        p.LineBased.PhysicalDeviceObject = h->PhysicalDeviceObject;
-        p.LineBased.InterruptObject = &ext->irq_obj;
-        p.LineBased.ServiceRoutine = NvtIsr;
-        p.LineBased.ServiceContext = Dev;
-        IoConnectInterruptEx(&p);
+        if (ext->spi_va) {
+            IO_CONNECT_INTERRUPT_PARAMETERS p;
+            for (size_t i = 0; i < sizeof(p); i++) ((uint8_t *)&p)[i] = 0;
+            p.Version = CONNECT_LINE_BASED;
+            p.LineBased.PhysicalDeviceObject = h->PhysicalDeviceObject;
+            p.LineBased.InterruptObject = &ext->irq_obj;
+            p.LineBased.ServiceRoutine = NvtIsr;
+            p.LineBased.ServiceContext = Dev;
+            IoConnectInterruptEx(&p);
+        }
     } else if (sl->MinorFunction == IRP_MN_REMOVE_DEVICE) {
         if (ext->irq_obj) {
             IO_DISCONNECT_INTERRUPT_PARAMETERS d = { CONNECT_LINE_BASED, { ext->irq_obj } };
@@ -273,6 +306,7 @@ static NTSTATUS NvtPnp(PDEVICE_OBJECT Dev, PIRP Irp) {
         if (ext->matrix_buf)  { ExFreePoolWithTag(ext->matrix_buf, 0x4D564E57U); ext->matrix_buf = NULL; }
         if (ext->tlmm_va)     { MmUnmapIoSpace((PVOID)ext->tlmm_va, SM8550_SZ_TLMM); ext->tlmm_va = NULL; }
         if (ext->spi_va)      { MmUnmapIoSpace((PVOID)ext->spi_va, SM8550_QUP_SE_STRIDE); ext->spi_va = NULL; }
+        if (ext->gcc_va)      { MmUnmapIoSpace((PVOID)ext->gcc_va, 0x60000U); ext->gcc_va = NULL; }
     }
 
     IoSkipCurrentIrpStackLocation(Irp);
