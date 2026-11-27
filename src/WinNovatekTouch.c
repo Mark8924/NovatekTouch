@@ -1,76 +1,72 @@
 /*
- * WinNovatekTouch.c - Interrupt-driven Novatek NT36532E GENI SPI Touchscreen
- * & THP HIDClass Minidriver for Xiaomi Pad 6S Pro (sheng, 30480x20320).
+ * WinNovatekTouch.c - Mainline-grade Interrupt-Driven Novatek NT36532E GENI SPI
+ * Multi-Touch THP HIDClass Minidriver for Xiaomi Pad 6S Pro (sheng, 30480x20320).
  *
- * Architecture (mainline-Linux grade, ZERO polling):
+ * Architecture (ZERO polling):
  *   - Registers as a real Windows HIDClass minidriver (DevicesArePolled = FALSE).
  *   - Connects hardware IRQ via IoConnectInterruptEx (GPIO 25 / QUP1 SPI).
- *   - ISR acknowledges interrupt -> schedules KDPC -> queues PASSIVE_LEVEL WorkItem.
- *   - WorkItem reads THP 40x60 matrix via NvtProtocol (SPI) -> processes contacts
- *     via NvtTouchCore (adaptive low-pass + palm rejection + 12-slot tracking) ->
- *     completes pending IOCTL_HID_READ_REPORT IRP immediately.
+ *   - Uses full NvtProtocol (nvt_identify, nvt_start_scanning, nvt_peek_frame_header,
+ *     nvt_read_frame, nvt_frame_matrix) over QUP1 GENI SPI.
+ *   - Processes 40x60 capacitance matrix via NvtTouchCore (adaptive low-pass,
+ *     palm rejection, 12-slot tracking) and emits full 10-contact parallel
+ *     Windows Precision Touchscreen HID reports on hardware IRQ.
  */
 #include "win_hid_irq.h"
 #include "sm8550_mmio.h"
 #include "sm8550_tlmm.h"
 #include "sm8550_geni.h"
+#include "NvtProtocol.h"
 #include "NvtTouchCore.h"
 
 #define NVT_VENDOR_ID           0x0603U
 #define NVT_PRODUCT_ID          0x3653U
 #define NVT_REPORT_ID_TOUCH     0x01U
+#define NVT_MAX_REPORT_CONTACTS 10U
 
 #pragma pack(push, 1)
-typedef struct _NVT_HID_TOUCH_REPORT {
-    uint8_t  report_id;
-    uint8_t  tip_switch;    /* bit 0 = tip */
+typedef struct _NVT_HID_CONTACT {
+    uint8_t  flags;         /* bit 0 = tip switch, bit 1 = in-range */
     uint8_t  contact_id;
     uint16_t x;             /* 0 .. 30480 */
     uint16_t y;             /* 0 .. 20320 */
-    uint8_t  contact_count;
+} NVT_HID_CONTACT;
+
+typedef struct _NVT_HID_TOUCH_REPORT {
+    uint8_t         report_id;
+    NVT_HID_CONTACT contacts[NVT_MAX_REPORT_CONTACTS];
+    uint8_t         contact_count;
 } NVT_HID_TOUCH_REPORT;
 #pragma pack(pop)
+
+#define HID_FINGER_ITEM \
+    0x05, 0x0D, 0x09, 0x22, 0xA1, 0x02, \
+    0x09, 0x42, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02, \
+    0x09, 0x32, 0x81, 0x02, \
+    0x75, 0x06, 0x95, 0x01, 0x81, 0x03, \
+    0x09, 0x51, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02, \
+    0x05, 0x01, 0x09, 0x30, 0x26, 0x10, 0x77, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02, \
+    0x09, 0x31, 0x26, 0x60, 0x4F, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02, \
+    0xC0
 
 static const uint8_t g_NvtHidReportDesc[] = {
     0x05, 0x0D,             /* Usage Page (Digitizers) */
     0x09, 0x04,             /* Usage (Touch Screen) */
     0xA1, 0x01,             /* Collection (Application) */
     0x85, NVT_REPORT_ID_TOUCH,
-    0x09, 0x22,             /*   Usage (Finger) */
-    0xA1, 0x02,             /*   Collection (Logical) */
-    0x09, 0x42,             /*     Usage (Tip Switch) */
-    0x15, 0x00, 0x25, 0x01,
-    0x75, 0x01, 0x95, 0x01,
-    0x81, 0x02,
-    0x75, 0x07, 0x95, 0x01,
-    0x81, 0x03,
-    0x09, 0x51,             /*     Usage (Contact Identifier) */
-    0x75, 0x08, 0x95, 0x01,
-    0x81, 0x02,
-    0x05, 0x01,             /*     Usage Page (Generic Desktop) */
-    0x09, 0x30,             /*     Usage (X) */
-    0x26, 0x10, 0x77,       /*     Logical Maximum (30480) */
-    0x75, 0x10, 0x95, 0x01,
-    0x81, 0x02,
-    0x09, 0x31,             /*     Usage (Y) */
-    0x26, 0x60, 0x4F,       /*     Logical Maximum (20320) */
-    0x75, 0x10, 0x95, 0x01,
-    0x81, 0x02,
-    0xC0,
+    HID_FINGER_ITEM, HID_FINGER_ITEM, HID_FINGER_ITEM, HID_FINGER_ITEM, HID_FINGER_ITEM,
+    HID_FINGER_ITEM, HID_FINGER_ITEM, HID_FINGER_ITEM, HID_FINGER_ITEM, HID_FINGER_ITEM,
     0x05, 0x0D,
     0x09, 0x54,             /*   Usage (Contact Count) */
-    0x15, 0x00, 0x25, 0x0C,
+    0x15, 0x00, 0x25, NVT_MAX_REPORT_CONTACTS,
     0x75, 0x08, 0x95, 0x01,
     0x81, 0x02,
+    0x09, 0x55,             /*   Usage (Contact Count Maximum Feature) */
+    0xB1, 0x02,
     0xC0
 };
 
 static const HID_DESCRIPTOR g_NvtHidDesc = {
-    sizeof(HID_DESCRIPTOR),
-    0x21,
-    0x0100,
-    0x00,
-    0x01,
+    sizeof(HID_DESCRIPTOR), 0x21, 0x0100, 0x00, 0x01,
     { { 0x22, (USHORT)sizeof(g_NvtHidReportDesc) } }
 };
 
@@ -83,8 +79,16 @@ typedef struct _NVT_DEV_EXT {
     KSPIN_LOCK     queue_lock;
     PIRP           pending_read_irp;
     volatile LONG  work_queued;
+    struct nvt_bus  bus;
+    struct nvt_chip chip;
+    struct nvt_fw_info fw_info;
     struct nvt_touch_core *core;
+    uint8_t       *scratch_buf;
+    uint8_t       *rx_buf;
+    uint8_t       *frame_buf;
     int16_t       *matrix_buf;
+    unsigned       last_counter;
+    BOOLEAN        chip_ready;
 } NVT_DEV_EXT;
 
 static NVT_DEV_EXT *get_ext(PDEVICE_OBJECT Dev) {
@@ -92,44 +96,67 @@ static NVT_DEV_EXT *get_ext(PDEVICE_OBJECT Dev) {
     return (NVT_DEV_EXT *)h->MiniDeviceExtension;
 }
 
+static int nvt_win_spi_xfer(void *ctx, const uint8_t *tx, uint8_t *rx, size_t len) {
+    NVT_DEV_EXT *ext = (NVT_DEV_EXT *)ctx;
+    if (!ext || !ext->spi_va) return NVT_ERR_BUS;
+    return NT_SUCCESS(geni_spi_xfer(ext->spi_va, tx, rx, len)) ? 0 : NVT_ERR_BUS;
+}
+
+static void nvt_win_delay_ms(void *ctx, unsigned ms) {
+    (void)ctx;
+    LARGE_INTEGER interval;
+    interval.QuadPart = -(LONGLONG)ms * 10000LL;
+    KeDelayExecutionThread(KernelMode, FALSE, &interval);
+}
+
 static VOID NvtIrqWorkItem(PDEVICE_OBJECT Dev, PVOID Context) {
     (void)Context;
     NVT_DEV_EXT *ext = get_ext(Dev);
     __atomic_store_n(&ext->work_queued, 0, __ATOMIC_RELEASE);
 
-    if (!ext->spi_va || !ext->core || !ext->matrix_buf) return;
+    if (!ext->spi_va || !ext->core || !ext->matrix_buf || !ext->frame_buf) return;
 
-    /* Read THP frame header/payload over QUP1 GENI SPI and feed NvtTouchCore */
-    uint8_t tx[32], rx[32];
-    for (int i = 0; i < 32; i++) tx[i] = 0;
-    if (!NT_SUCCESS(geni_spi_xfer(ext->spi_va, tx, rx, 32))) return;
+    if (!ext->chip_ready) {
+        if (nvt_identify(&ext->chip) == 0) {
+            nvt_start_scanning(&ext->chip, &ext->fw_info);
+            ext->chip_ready = TRUE;
+        } else {
+            return;
+        }
+    }
+
+    /* Cheap 32-byte header peek first so we only DMA-read full 5.4 KB frame on new counter */
+    uint8_t peek[NVT_THP_PEEK_LEN];
+    if (nvt_peek_frame_header(&ext->chip, peek) != 0) return;
+    if (!nvt_peek_valid(peek)) return;
+    unsigned cnt = nvt_peek_counter(peek);
+    if (cnt == ext->last_counter) return;
+    ext->last_counter = cnt;
+
+    if (nvt_read_frame(&ext->chip, ext->frame_buf) != 0) return;
+    if (!nvt_frame_header_valid(ext->frame_buf)) return;
+    nvt_frame_matrix(ext->frame_buf, ext->matrix_buf);
 
     struct nvt_contact contacts[NVT_SLOTS];
     int n = nvt_touch_process(ext->core, ext->matrix_buf, 4, contacts, NVT_SLOTS);
     if (n < 0) return;
+    if (n > (int)NVT_MAX_REPORT_CONTACTS) n = (int)NVT_MAX_REPORT_CONTACTS;
 
     KIRQL irql = KeAcquireSpinLockRaiseToDpc(&ext->queue_lock);
     PIRP irp = ext->pending_read_irp;
     ext->pending_read_irp = NULL;
     KeReleaseSpinLock(&ext->queue_lock, irql);
 
-    if (irp) {
+    if (irp && irp->UserBuffer) {
         NVT_HID_TOUCH_REPORT *rep = (NVT_HID_TOUCH_REPORT *)irp->UserBuffer;
-        if (rep) {
-            rep->report_id = NVT_REPORT_ID_TOUCH;
-            if (n > 0) {
-                rep->tip_switch = 1;
-                rep->contact_id = (uint8_t)contacts[0].slot;
-                rep->x = (uint16_t)contacts[0].x;
-                rep->y = (uint16_t)contacts[0].y;
-                rep->contact_count = (uint8_t)n;
-            } else {
-                rep->tip_switch = 0;
-                rep->contact_id = 0;
-                rep->x = 0;
-                rep->y = 0;
-                rep->contact_count = 0;
-            }
+        for (size_t i = 0; i < sizeof(*rep); i++) ((uint8_t *)rep)[i] = 0;
+        rep->report_id = NVT_REPORT_ID_TOUCH;
+        rep->contact_count = (uint8_t)n;
+        for (int i = 0; i < n; i++) {
+            rep->contacts[i].flags = 0x03U; /* tip + in-range */
+            rep->contacts[i].contact_id = (uint8_t)contacts[i].slot;
+            rep->contacts[i].x = (uint16_t)contacts[i].x;
+            rep->contacts[i].y = (uint16_t)contacts[i].y;
         }
         irp->IoStatus.Status = STATUS_SUCCESS;
         irp->IoStatus.Information = sizeof(NVT_HID_TOUCH_REPORT);
@@ -167,23 +194,22 @@ static NTSTATUS NvtInternalIoctl(PDEVICE_OBJECT Dev, PIRP Irp) {
 
     if (code == IOCTL_HID_GET_DEVICE_DESCRIPTOR && Irp->UserBuffer && out_len >= sizeof(g_NvtHidDesc)) {
         *(HID_DESCRIPTOR *)Irp->UserBuffer = g_NvtHidDesc;
-        st = STATUS_SUCCESS;
-        info = sizeof(g_NvtHidDesc);
+        st = STATUS_SUCCESS; info = sizeof(g_NvtHidDesc);
     } else if (code == IOCTL_HID_GET_REPORT_DESCRIPTOR && Irp->UserBuffer && out_len >= sizeof(g_NvtHidReportDesc)) {
         uint8_t *dst = (uint8_t *)Irp->UserBuffer;
         for (size_t i = 0; i < sizeof(g_NvtHidReportDesc); i++) dst[i] = g_NvtHidReportDesc[i];
-        st = STATUS_SUCCESS;
-        info = sizeof(g_NvtHidReportDesc);
+        st = STATUS_SUCCESS; info = sizeof(g_NvtHidReportDesc);
     } else if (code == IOCTL_HID_GET_DEVICE_ATTRIBUTES && Irp->UserBuffer && out_len >= sizeof(HID_DEVICE_ATTRIBUTES)) {
         HID_DEVICE_ATTRIBUTES *a = (HID_DEVICE_ATTRIBUTES *)Irp->UserBuffer;
         a->Size = sizeof(HID_DEVICE_ATTRIBUTES);
-        a->VendorID = NVT_VENDOR_ID;
-        a->ProductID = NVT_PRODUCT_ID;
-        a->VersionNumber = 0x0100;
-        st = STATUS_SUCCESS;
-        info = sizeof(HID_DEVICE_ATTRIBUTES);
+        a->VendorID = NVT_VENDOR_ID; a->ProductID = NVT_PRODUCT_ID; a->VersionNumber = 0x0100;
+        st = STATUS_SUCCESS; info = sizeof(HID_DEVICE_ATTRIBUTES);
+    } else if (code == IOCTL_HID_GET_FEATURE && Irp->UserBuffer && out_len >= 2) {
+        uint8_t *b = (uint8_t *)Irp->UserBuffer;
+        b[0] = NVT_REPORT_ID_TOUCH;
+        b[1] = NVT_MAX_REPORT_CONTACTS;
+        st = STATUS_SUCCESS; info = 2;
     } else if (code == IOCTL_HID_READ_REPORT) {
-        /* Queue IRP until hardware IRQ fires — ZERO polling */
         KIRQL irql = KeAcquireSpinLockRaiseToDpc(&ext->queue_lock);
         IoMarkIrpPending(Irp);
         ext->pending_read_irp = Irp;
@@ -205,10 +231,21 @@ static NTSTATUS NvtPnp(PDEVICE_OBJECT Dev, PIRP Irp) {
     if (sl->MinorFunction == IRP_MN_START_DEVICE) {
         PHYSICAL_ADDRESS tlmm_pa; tlmm_pa.QuadPart = (LONGLONG)SM8550_PA_TLMM;
         PHYSICAL_ADDRESS spi_pa;  spi_pa.QuadPart  = (LONGLONG)SM8550_PA_QUP1_BASE;
-        ext->tlmm_va = MmMapIoSpace(tlmm_pa, SM8550_SZ_TLMM, MmNonCached);
-        ext->spi_va  = MmMapIoSpace(spi_pa, SM8550_QUP_SE_STRIDE, MmNonCached);
-        ext->core = (struct nvt_touch_core *)ExAllocatePool2(NonPagedPoolNx, sizeof(struct nvt_touch_core), 0x54564E57U);
-        ext->matrix_buf = (int16_t *)ExAllocatePool2(NonPagedPoolNx, NVT_NODES * sizeof(int16_t), 0x4D564E57U);
+        ext->tlmm_va     = MmMapIoSpace(tlmm_pa, SM8550_SZ_TLMM, MmNonCached);
+        ext->spi_va      = MmMapIoSpace(spi_pa, SM8550_QUP_SE_STRIDE, MmNonCached);
+        ext->core        = (struct nvt_touch_core *)ExAllocatePool2(NonPagedPoolNx, sizeof(struct nvt_touch_core), 0x54564E57U);
+        ext->scratch_buf = (uint8_t *)ExAllocatePool2(NonPagedPoolNx, NVT_TRANSFER_LEN + 16U, 0x53564E57U);
+        ext->rx_buf      = (uint8_t *)ExAllocatePool2(NonPagedPoolNx, NVT_READ_MAX + 16U, 0x52564E57U);
+        ext->frame_buf   = (uint8_t *)ExAllocatePool2(NonPagedPoolNx, NVT_THP_FRAME_LEN + 16U, 0x46564E57U);
+        ext->matrix_buf  = (int16_t *)ExAllocatePool2(NonPagedPoolNx, NVT_NODES * sizeof(int16_t), 0x4D564E57U);
+
+        ext->bus.ctx      = ext;
+        ext->bus.xfer     = nvt_win_spi_xfer;
+        ext->bus.delay_ms = nvt_win_delay_ms;
+        ext->chip.bus     = &ext->bus;
+        ext->chip.scratch = ext->scratch_buf;
+        ext->chip.rxbuf   = ext->rx_buf;
+
         if (ext->core) nvt_touch_reset(ext->core);
 
         KeInitializeDpc(&ext->irq_dpc, NvtIrqDpc, Dev);
@@ -228,11 +265,14 @@ static NTSTATUS NvtPnp(PDEVICE_OBJECT Dev, PIRP Irp) {
             IoDisconnectInterruptEx(&d);
             ext->irq_obj = NULL;
         }
-        if (ext->work_item) { IoFreeWorkItem(ext->work_item); ext->work_item = NULL; }
-        if (ext->core) { ExFreePoolWithTag(ext->core, 0x54564E57U); ext->core = NULL; }
-        if (ext->matrix_buf) { ExFreePoolWithTag(ext->matrix_buf, 0x4D564E57U); ext->matrix_buf = NULL; }
-        if (ext->tlmm_va) { MmUnmapIoSpace((PVOID)ext->tlmm_va, SM8550_SZ_TLMM); ext->tlmm_va = NULL; }
-        if (ext->spi_va)  { MmUnmapIoSpace((PVOID)ext->spi_va, SM8550_QUP_SE_STRIDE); ext->spi_va = NULL; }
+        if (ext->work_item)   { IoFreeWorkItem(ext->work_item); ext->work_item = NULL; }
+        if (ext->core)        { ExFreePoolWithTag(ext->core, 0x54564E57U); ext->core = NULL; }
+        if (ext->scratch_buf) { ExFreePoolWithTag(ext->scratch_buf, 0x53564E57U); ext->scratch_buf = NULL; }
+        if (ext->rx_buf)      { ExFreePoolWithTag(ext->rx_buf, 0x52564E57U); ext->rx_buf = NULL; }
+        if (ext->frame_buf)   { ExFreePoolWithTag(ext->frame_buf, 0x46564E57U); ext->frame_buf = NULL; }
+        if (ext->matrix_buf)  { ExFreePoolWithTag(ext->matrix_buf, 0x4D564E57U); ext->matrix_buf = NULL; }
+        if (ext->tlmm_va)     { MmUnmapIoSpace((PVOID)ext->tlmm_va, SM8550_SZ_TLMM); ext->tlmm_va = NULL; }
+        if (ext->spi_va)      { MmUnmapIoSpace((PVOID)ext->spi_va, SM8550_QUP_SE_STRIDE); ext->spi_va = NULL; }
     }
 
     IoSkipCurrentIrpStackLocation(Irp);
@@ -263,11 +303,6 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath) 
     DriverObject->MajorFunction[IRP_MJ_INTERNAL_DEVICE_CONTROL] = NvtInternalIoctl;
     DriverObject->MajorFunction[IRP_MJ_PNP] = NvtPnp;
 
-    HID_MINIDRIVER_REGISTRATION reg;
-    reg.Revision = 1;
-    reg.DriverObject = DriverObject;
-    reg.RegistryPath = RegistryPath;
-    reg.DeviceExtensionSize = sizeof(NVT_DEV_EXT);
-    reg.DevicesArePolled = FALSE; /* STRICT ZERO-POLLING */
+    HID_MINIDRIVER_REGISTRATION reg = { 1, DriverObject, RegistryPath, sizeof(NVT_DEV_EXT), FALSE, {0} };
     return HidRegisterMinidriver(&reg);
 }
