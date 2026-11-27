@@ -1,0 +1,37 @@
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = HIDClass
+ClassGuid   = {745a17a0-74d3-11d0-b6fe-00a0c90f57da}
+Provider    = %ManufacturerName%
+DriverVer   = 11/28/2026,1.0.0.0
+CatalogFile = WinNovatekTouch.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[Manufacturer]
+%ManufacturerName% = Standard,NTARM64
+
+[Standard.NTARM64]
+%DeviceDesc% = WinNovatekTouch_Inst, ACPI\NVTK3653
+
+[WinNovatekTouch_Inst.NT]
+CopyFiles = WinNovatekTouch_Copy
+
+[WinNovatekTouch_Copy]
+WinNovatekTouch.sys
+
+[WinNovatekTouch_Inst.NT.Services]
+AddService = WinNovatekTouch, 0x00000002, WinNovatekTouch_Service
+
+[WinNovatekTouch_Service]
+DisplayName    = %DeviceDesc%
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 1
+ServiceBinary  = %13%\WinNovatekTouch.sys
+
+[Strings]
+ManufacturerName = "WinSheng"
+DeviceDesc       = "Novatek NT36532E Touchscreen & Xiaomi Pen Driver"
