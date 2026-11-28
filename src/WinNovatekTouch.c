@@ -29,29 +29,54 @@
 #define NVT_VENDOR_ID           0x0603U
 #define NVT_PRODUCT_ID          0x3653U
 #define NVT_REPORT_ID_TOUCH     0x01U
+#define NVT_REPORT_ID_MAX_CNT   0x02U
+#define NVT_REPORT_ID_THQA      0x03U
 #define NVT_MAX_REPORT_CONTACTS 10U
 
 #pragma pack(push, 1)
 typedef struct _NVT_HID_CONTACT {
-    uint8_t  flags;         /* bit 0 = tip switch, bit 1 = in-range */
+    uint8_t  flags;         /* bit 0 = tip switch, bit 1 = in-range, bit 2 = confidence */
     uint8_t  contact_id;
-    uint16_t x;             /* 0 .. 30480 */
-    uint16_t y;             /* 0 .. 20320 */
+    uint16_t x;             /* 0 .. 30479 */
+    uint16_t y;             /* 0 .. 20319 */
 } NVT_HID_CONTACT;
 
 typedef struct _NVT_HID_TOUCH_REPORT {
     uint8_t         report_id;
     NVT_HID_CONTACT contacts[NVT_MAX_REPORT_CONTACTS];
-    uint8_t         contact_count;
+    uint16_t        scan_time;      /* 100 us units (Usage 0x56) */
+    uint8_t         contact_count;  /* 0 .. 10 (Usage 0x54) */
 } NVT_HID_TOUCH_REPORT;
 #pragma pack(pop)
 
+_Static_assert(sizeof(NVT_HID_TOUCH_REPORT) == 64U, "NVT_HID_TOUCH_REPORT size mismatch");
+
+static const uint8_t g_NvtThqaBlob[256] = {
+    0xFC, 0x28, 0xFE, 0x84, 0x40, 0xCB, 0x9A, 0x87, 0x0D, 0xBE, 0x57, 0x3C, 0xB6, 0x70, 0x09, 0x88,
+    0x07, 0x97, 0x2D, 0x2B, 0xE3, 0x38, 0x34, 0xB6, 0x6C, 0xED, 0xB0, 0xF7, 0xE5, 0x9C, 0xF6, 0xC2,
+    0x2E, 0x84, 0x1B, 0xE8, 0xB4, 0x51, 0x78, 0x43, 0x1F, 0x28, 0x4B, 0x7C, 0x2D, 0x53, 0xAF, 0xFC,
+    0x47, 0x70, 0x1B, 0x59, 0x6F, 0x74, 0x43, 0xC4, 0xF3, 0x47, 0x18, 0x53, 0x1A, 0xA2, 0xA1, 0x71,
+    0xC7, 0x95, 0x0E, 0x31, 0x55, 0x21, 0xD3, 0xB5, 0x1E, 0xE9, 0x0C, 0xBA, 0xEC, 0xB8, 0x89, 0x19,
+    0x3E, 0xB3, 0xAF, 0x75, 0x81, 0x9D, 0x53, 0xB9, 0x41, 0x57, 0xF4, 0x6D, 0x39, 0x25, 0x29, 0x7C,
+    0x87, 0xD9, 0xB4, 0x98, 0x45, 0x7D, 0xA7, 0x26, 0x9C, 0x65, 0x3B, 0x85, 0x68, 0x89, 0xD7, 0x3B,
+    0xBD, 0xFF, 0x14, 0x67, 0xF2, 0x2B, 0xF0, 0x2A, 0x41, 0x54, 0xF0, 0xFD, 0x2C, 0x66, 0x7C, 0xF8,
+    0xC0, 0x8F, 0x33, 0x13, 0x03, 0xF1, 0xD3, 0xC1, 0x0B, 0x89, 0xD9, 0x1B, 0x62, 0xCD, 0x51, 0xB7,
+    0x80, 0xB8, 0xAF, 0x3A, 0x10, 0xC1, 0x8A, 0x5B, 0xE8, 0x8A, 0x56, 0xF0, 0x8C, 0xAA, 0xFA, 0x35,
+    0xE9, 0x42, 0xC4, 0xD8, 0x55, 0xC3, 0x38, 0xCC, 0x2B, 0x53, 0x5C, 0x69, 0x52, 0xD5, 0xC8, 0x73,
+    0x02, 0x38, 0x7C, 0x73, 0xB6, 0x41, 0xE7, 0xFF, 0x05, 0xD8, 0x2B, 0x79, 0x9A, 0xE2, 0x34, 0x60,
+    0x8F, 0xA3, 0x32, 0x1F, 0x09, 0x78, 0x62, 0xBC, 0x80, 0xE3, 0x0F, 0xBD, 0x65, 0x20, 0x08, 0x13,
+    0xC1, 0xE2, 0xEE, 0x53, 0x2D, 0x86, 0x7E, 0xA7, 0x5A, 0xC5, 0xD3, 0x7D, 0x98, 0xBE, 0x31, 0x48,
+    0x1F, 0xFB, 0xDA, 0xAF, 0xA2, 0xA8, 0x6A, 0x89, 0xD6, 0xBF, 0xF2, 0xD3, 0x32, 0x2A, 0x9A, 0xE4,
+    0xCF, 0x17, 0xB7, 0xB8, 0xF4, 0xE1, 0x33, 0x08, 0x24, 0x8B, 0xC4, 0x43, 0xA5, 0xE5, 0x24, 0xC2
+};
+
 #define HID_FINGER_ITEM \
     0x05, 0x0D, 0x09, 0x22, 0xA1, 0x02, \
-    0x09, 0x42, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02, \
+    0x09, 0x42, 0x15, 0x00, 0x25, 0x01, 0x35, 0x00, 0x45, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02, \
     0x09, 0x32, 0x81, 0x02, \
-    0x75, 0x06, 0x95, 0x01, 0x81, 0x03, \
-    0x09, 0x51, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02, \
+    0x09, 0x47, 0x81, 0x02, \
+    0x75, 0x05, 0x95, 0x01, 0x81, 0x03, \
+    0x09, 0x51, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x35, 0x00, 0x46, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02, \
     0x05, 0x01, 0x09, 0x30, 0x15, 0x00, 0x26, 0x0F, 0x77, 0x35, 0x00, 0x46, 0x0F, 0x77, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02, \
     0x09, 0x31, 0x15, 0x00, 0x26, 0x5F, 0x4F, 0x35, 0x00, 0x46, 0x5F, 0x4F, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02, \
     0xC0
@@ -63,13 +88,35 @@ static const uint8_t g_NvtHidReportDesc[] = {
     0x85, NVT_REPORT_ID_TOUCH,
     HID_FINGER_ITEM, HID_FINGER_ITEM, HID_FINGER_ITEM, HID_FINGER_ITEM, HID_FINGER_ITEM,
     HID_FINGER_ITEM, HID_FINGER_ITEM, HID_FINGER_ITEM, HID_FINGER_ITEM, HID_FINGER_ITEM,
-    0x05, 0x0D,
+    0x05, 0x0D,             /*   Usage Page (Digitizers) */
+    0x55, 0x0C,             /*   Unit Exponent (-4 => 100 us) */
+    0x66, 0x01, 0x10,       /*   Unit (Seconds) */
+    0x47, 0xFF, 0xFF, 0x00, 0x00, /* Physical Maximum (65535) */
+    0x27, 0xFF, 0xFF, 0x00, 0x00, /* Logical Maximum (65535) */
+    0x75, 0x10,             /*   Report Size (16) */
+    0x95, 0x01,             /*   Report Count (1) */
+    0x09, 0x56,             /*   Usage (Scan Time) */
+    0x81, 0x02,             /*   Input (Data,Var,Abs) */
+    0x55, 0x00,             /*   Unit Exponent (0) */
+    0x65, 0x00,             /*   Unit (None) */
     0x09, 0x54,             /*   Usage (Contact Count) */
     0x15, 0x00, 0x25, NVT_MAX_REPORT_CONTACTS,
+    0x35, 0x00, 0x45, NVT_MAX_REPORT_CONTACTS,
     0x75, 0x08, 0x95, 0x01,
-    0x81, 0x02,
-    0x09, 0x55,             /*   Usage (Contact Count Maximum Feature) */
-    0xB1, 0x02,
+    0x81, 0x02,             /*   Input (Data,Var,Abs) */
+    /* Feature Report 0x02: Contact Count Maximum */
+    0x85, NVT_REPORT_ID_MAX_CNT,
+    0x09, 0x55,             /*   Usage (Contact Count Maximum) */
+    0x15, 0x00, 0x25, NVT_MAX_REPORT_CONTACTS,
+    0x75, 0x08, 0x95, 0x01,
+    0xB1, 0x02,             /*   Feature (Data,Var,Abs) */
+    /* Feature Report 0x03: Windows Touchscreen THQA Certification Blob */
+    0x85, NVT_REPORT_ID_THQA,
+    0x06, 0x00, 0xFF,       /*   Usage Page (Vendor Defined 0xFF00) */
+    0x09, 0xC5,             /*   Usage (0xC5) */
+    0x15, 0x00, 0x26, 0xFF, 0x00,
+    0x75, 0x08, 0x96, 0x00, 0x01, /* Report Count (256) */
+    0xB1, 0x02,             /*   Feature (Data,Var,Abs) */
     0xC0
 };
 
@@ -91,6 +138,7 @@ typedef struct _NVT_DEV_EXT {
     HID_READ_SLOT  read;
     EX_RUNDOWN_REF work_rundown;
     volatile LONG  work_queued;
+    volatile ULONG work_pending;
     struct nvt_bus  bus;
     struct nvt_chip chip;
     struct nvt_fw_info fw_info;
@@ -280,13 +328,13 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
 
     struct nvt_contact contacts[NVT_SLOTS];
     int n = nvt_touch_process(ext->core, ext->matrix_buf, ftype, contacts, NVT_SLOTS);
-    if (ext->diag_frames < 8U || (n > 0 && ext->diag_frames < 20U)) {
+    if (ext->diag_frames < 8U || (n > 0 && ext->diag_frames < 30U)) {
         int mn = ext->matrix_buf[0], mx = ext->matrix_buf[0];
         for (int q = 1; q < NVT_NODES; q++) {
             if (ext->matrix_buf[q] < mn) mn = ext->matrix_buf[q];
             if (ext->matrix_buf[q] > mx) mx = ext->matrix_buf[q];
         }
-        char line[128];
+        char line[192];
         size_t pos = 0;
         nvt_append_str(line, &pos, sizeof(line), "F#");
         nvt_append_i32(line, &pos, sizeof(line), (int)ext->diag_frames);
@@ -300,11 +348,16 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
         nvt_append_i32(line, &pos, sizeof(line), mx);
         nvt_append_str(line, &pos, sizeof(line), " n=");
         nvt_append_i32(line, &pos, sizeof(line), n);
-        if (n > 0) {
-            nvt_append_str(line, &pos, sizeof(line), " xy=");
-            nvt_append_i32(line, &pos, sizeof(line), contacts[0].x);
+        for (int k = 0; k < n && k < 3; k++) {
+            nvt_append_str(line, &pos, sizeof(line), " [");
+            nvt_append_i32(line, &pos, sizeof(line), contacts[k].tracking_id);
+            nvt_append_str(line, &pos, sizeof(line), ":");
+            nvt_append_i32(line, &pos, sizeof(line), contacts[k].x);
             nvt_append_str(line, &pos, sizeof(line), ",");
-            nvt_append_i32(line, &pos, sizeof(line), contacts[0].y);
+            nvt_append_i32(line, &pos, sizeof(line), contacts[k].y);
+            nvt_append_str(line, &pos, sizeof(line), " p=");
+            nvt_append_i32(line, &pos, sizeof(line), contacts[k].peak);
+            nvt_append_str(line, &pos, sizeof(line), "]");
         }
         nvt_append_str(line, &pos, sizeof(line), "\r\n");
         line[pos] = 0;
@@ -318,18 +371,19 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
     NVT_HID_TOUCH_REPORT rep_local;
     for (size_t i = 0; i < sizeof(rep_local); i++) ((uint8_t *)&rep_local)[i] = 0;
     rep_local.report_id = NVT_REPORT_ID_TOUCH;
+    rep_local.scan_time = hid_scan_time_100us();
     int out_n = 0;
 
     for (int i = 0; i < n && out_n < (int)NVT_MAX_REPORT_CONTACTS; i++) {
         int cx = contacts[i].x < 0 ? 0 : (contacts[i].x > 30479 ? 30479 : contacts[i].x);
         int cy = contacts[i].y < 0 ? 0 : (contacts[i].y > 20319 ? 20319 : contacts[i].y);
-        rep_local.contacts[out_n].flags = 0x03U; /* Tip=1, InRange=1 */
+        rep_local.contacts[out_n].flags = 0x07U; /* Tip=1, InRange=1, Confidence=1 */
         rep_local.contacts[out_n].contact_id = (uint8_t)contacts[i].tracking_id;
         rep_local.contacts[out_n].x = (uint16_t)cx;
         rep_local.contacts[out_n].y = (uint16_t)(20319 - cy);
         out_n++;
     }
-    /* Append explicit lift-off (Tip=0, InRange=0) for any previously active contact now gone */
+    /* Append explicit lift-off (Tip=0, InRange=0, Confidence=1) for any previously active contact now gone */
     for (int p = 0; p < ext->prev_count && out_n < (int)NVT_MAX_REPORT_CONTACTS; p++) {
         uint8_t pid = ext->prev_contacts[p].contact_id;
         BOOLEAN still_down = FALSE;
@@ -338,7 +392,7 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
         }
         if (!still_down) {
             rep_local.contacts[out_n] = ext->prev_contacts[p];
-            rep_local.contacts[out_n].flags = 0x00U; /* Tip=0, InRange=0 = clean lift */
+            rep_local.contacts[out_n].flags = 0x04U; /* Tip=0, InRange=0, Confidence=1 = clean lift */
             out_n++;
         }
     }
@@ -368,8 +422,16 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
 static VOID NvtIrqWorkItem(PDEVICE_OBJECT Dev, PVOID Context) {
     (void)Dev;
     NVT_DEV_EXT *ext = (NVT_DEV_EXT *)Context;
-    NvtReadFrame(ext);
+    for (unsigned loops = 0; loops < 4U; ++loops) {
+        if (__atomic_exchange_n(&ext->work_pending, 0, __ATOMIC_ACQ_REL) == 0 && loops > 0)
+            break;
+        NvtReadFrame(ext);
+        if (__atomic_load_n(&ext->work_pending, __ATOMIC_ACQUIRE) == 0)
+            break;
+    }
     __atomic_store_n(&ext->work_queued, 0, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&ext->work_pending, __ATOMIC_ACQUIRE))
+        KeInsertQueueDpc(&ext->irq_dpc, NULL, NULL);
     ExReleaseRundownProtection(&ext->work_rundown);
 }
 
@@ -392,6 +454,7 @@ static BOOLEAN NvtIsr(PKINTERRUPT Interrupt, PVOID ServiceContext) {
     if (!sm8550_gpio_intr_pending(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ))
         return FALSE;
     sm8550_gpio_intr_clear(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ);
+    __atomic_store_n(&ext->work_pending, 1, __ATOMIC_RELEASE);
     KeInsertQueueDpc(&ext->irq_dpc, NULL, NULL);
     return TRUE;
 }
@@ -414,14 +477,21 @@ static NTSTATUS NvtInternalIoctl(PDEVICE_OBJECT Dev, PIRP Irp) {
     } else if (code == IOCTL_HID_GET_DEVICE_ATTRIBUTES && Irp->UserBuffer && out_len >= sizeof(HID_DEVICE_ATTRIBUTES)) {
         HID_DEVICE_ATTRIBUTES *a = (HID_DEVICE_ATTRIBUTES *)Irp->UserBuffer;
         a->Size = sizeof(HID_DEVICE_ATTRIBUTES);
-        a->VendorID = NVT_VENDOR_ID; a->ProductID = NVT_PRODUCT_ID; a->VersionNumber = 0x0100;
+        a->VendorID = NVT_VENDOR_ID; a->ProductID = NVT_PRODUCT_ID; a->VersionNumber = 0x0108;
         st = STATUS_SUCCESS; info = sizeof(HID_DEVICE_ATTRIBUTES);
-    } else if (code == IOCTL_HID_GET_FEATURE && Irp->UserBuffer && out_len >= sizeof(HID_XFER_PACKET)) {
+    } else if (code == IOCTL_HID_GET_FEATURE && Irp->UserBuffer) {
         HID_XFER_PACKET *packet = (HID_XFER_PACKET *)Irp->UserBuffer;
-        if (packet->reportId == NVT_REPORT_ID_TOUCH && packet->reportBuffer && packet->reportBufferLen >= 2) {
-            packet->reportBuffer[0] = NVT_REPORT_ID_TOUCH;
+        if ((packet->reportId == NVT_REPORT_ID_MAX_CNT || packet->reportId == NVT_REPORT_ID_TOUCH) &&
+            packet->reportBuffer && packet->reportBufferLen >= 2U) {
+            packet->reportBuffer[0] = packet->reportId;
             packet->reportBuffer[1] = NVT_MAX_REPORT_CONTACTS;
             st = STATUS_SUCCESS; info = 2;
+        } else if (packet->reportId == NVT_REPORT_ID_THQA &&
+                   packet->reportBuffer && packet->reportBufferLen >= (1U + sizeof(g_NvtThqaBlob))) {
+            packet->reportBuffer[0] = NVT_REPORT_ID_THQA;
+            for (size_t i = 0; i < sizeof(g_NvtThqaBlob); i++)
+                packet->reportBuffer[1U + i] = g_NvtThqaBlob[i];
+            st = STATUS_SUCCESS; info = 1U + sizeof(g_NvtThqaBlob);
         }
     } else if (code == IOCTL_HID_READ_REPORT) {
         return hid_queue_read(&ext->read, Irp);
@@ -502,9 +572,7 @@ static NTSTATUS NvtStart(PDEVICE_OBJECT Dev, PDEVICE_OBJECT Pdo, NVT_DEV_EXT *ex
 }
 
 static VOID NvtStop(NVT_DEV_EXT *ext) {
-    PIRP read = hid_take_read(&ext->read, TRUE);
-    if (read)
-        hid_complete_irp(read, STATUS_DEVICE_NOT_READY, 0);
+    hid_stop_reads(&ext->read, STATUS_DEVICE_NOT_READY);
     if (ext->irq_obj) {
         sm8550_gpio_intr_arm(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ, 1, FALSE);
         IO_DISCONNECT_INTERRUPT_PARAMETERS connection = { CONNECT_LINE_BASED, { ext->irq_obj } };

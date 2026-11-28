@@ -55,8 +55,8 @@ struct nvt_contact {
 struct nvt_slot {
     int active, tracking_id, age, x, y;
     int rx, ry;      // the position last reported, after the filter (x, y stay raw: tracking uses them)
-    long fx, fy;     // the filtered position, in 1/16 coordinate units
-    long vx, vy;     // the smoothed speed, coordinate units per second
+    int64_t fx, fy;  // the filtered position, in 1/16 coordinate units (64-bit safe on Windows LLP64)
+    int64_t vx, vy;  // the smoothed speed, coordinate units per second
     int dx, dy;      // the last raw step per frame: tracking looks for the blob where the finger is heading
     int missed;      // consecutive frames without a matching blob (held while <= NVT_HOLD_FRAMES)
     int miss_reason; // why the first of those frames had no match (NVT_MISS_*)
@@ -74,17 +74,17 @@ struct nvt_touch_core {
     // Raw frame-to-frame movement of tracked contacts that moved less than 4 * NVT_FUZZ (a resting or slow finger): frames, summed
     // and largest step per axis, in coordinate units: the noise the filter has to cover. Smoothed: the reported steps of those frames,
     // summed and largest: what is left of that noise.
-    unsigned long jitter_frames, jitter_sum;
+    uint64_t jitter_frames, jitter_sum;
     int jitter_max;
-    unsigned long smoothed_sum;
+    uint64_t smoothed_sum;
     int smoothed_max;
     // Maxima folded into a stronger one within NVT_MERGE_SPAN nodes (one finger seen as two peaks).
-    unsigned long merges;
+    uint64_t merges;
     // Most maxima in one frame, frames with more maxima than the table holds (the weakest are dropped), and frames whose quiet nodes
     // moved the reference.
-    unsigned long peaks_max, peak_overflows, reference_frames;
+    uint64_t peaks_max, peak_overflows, reference_frames;
     // Fingers that went unseen and came back within NVT_HOLD_FRAMES, fingers lifted per miss reason, and frames by type (2 / 4).
-    unsigned long holds_bridged, ends[NVT_MISS_KINDS], frames_by_type[2];
+    uint64_t holds_bridged, ends[NVT_MISS_KINDS], frames_by_type[2];
     struct nvt_slot slots[NVT_SLOTS];
     // Scratch for nvt_touch_process: 19 KB, kept here because kernel threads have 16 KiB stacks (a stack probe in the
     // function prologue faulted on hardware when these were locals).

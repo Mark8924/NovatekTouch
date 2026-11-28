@@ -61,9 +61,9 @@ static int free_tracking_id(const struct nvt_touch_core *core) {
 }
 
 // Smoothing factor (1/65536) of a first-order low-pass filter with this cutoff, sampled once a frame: w / (1 + w), w = 2 pi fc / rate.
-static long filter_alpha(long cutoff_mhz) {
-    const long w=cutoff_mhz*411775/(1000L*NVT_FRAME_HZ);   // 2 pi * 65536 = 411775
-    return w*65536/(65536+w);
+static int64_t filter_alpha(int64_t cutoff_mhz) {
+    const int64_t w=cutoff_mhz*411775LL/(1000LL*NVT_FRAME_HZ);   // 2 pi * 65536 = 411775
+    return w*65536LL/(65536LL+w);
 }
 
 // The reported position of a tracked finger for its raw one: an adaptive low-pass filter whose cutoff follows the finger's smoothed
@@ -72,44 +72,44 @@ static long filter_alpha(long cutoff_mhz) {
 // reliable, and the last frames before a lift otherwise give the lift-off a velocity it did not have.
 static void follow(struct nvt_slot *slot, int x, int y, int weak) {
     if (weak) return;
-    const long sx=((long)x*16-slot->fx)*NVT_FRAME_HZ/16,sy=((long)y*16-slot->fy)*NVT_FRAME_HZ/16;
-    const long speed_alpha=filter_alpha(NVT_SPEED_CUTOFF_MHZ);
-    slot->vx+=(sx-slot->vx)*speed_alpha/65536;slot->vy+=(sy-slot->vy)*speed_alpha/65536;
-    const long speed=(slot->vx<0?-slot->vx:slot->vx)+(slot->vy<0?-slot->vy:slot->vy);
-    const long alpha=filter_alpha(NVT_MIN_CUTOFF_MHZ+speed*NVT_CUTOFF_PER_SPEED/2);
-    slot->fx+=((long)x*16-slot->fx)*alpha/65536;slot->fy+=((long)y*16-slot->fy)*alpha/65536;
-    slot->rx=(int)((slot->fx+8)/16);slot->ry=(int)((slot->fy+8)/16);
+    const int64_t sx=((int64_t)x*16LL-slot->fx)*NVT_FRAME_HZ/16LL,sy=((int64_t)y*16LL-slot->fy)*NVT_FRAME_HZ/16LL;
+    const int64_t speed_alpha=filter_alpha(NVT_SPEED_CUTOFF_MHZ);
+    slot->vx+=(sx-slot->vx)*speed_alpha/65536LL;slot->vy+=(sy-slot->vy)*speed_alpha/65536LL;
+    const int64_t speed=(slot->vx<0?-slot->vx:slot->vx)+(slot->vy<0?-slot->vy:slot->vy);
+    const int64_t alpha=filter_alpha(NVT_MIN_CUTOFF_MHZ+speed*NVT_CUTOFF_PER_SPEED/2LL);
+    slot->fx+=((int64_t)x*16LL-slot->fx)*alpha/65536LL;slot->fy+=((int64_t)y*16LL-slot->fy)*alpha/65536LL;
+    slot->rx=(int)((slot->fx+8LL)/16LL);slot->ry=(int)((slot->fy+8LL)/16LL);
 }
 
 // The reason a tracked finger at (x, y) matched none of this frame's blobs, judged by the nearest blob of any kind.
 static int miss_reason(const struct nvt_slot *slot, const struct nvt_contact *found, const int *used, int nfound,
                        const int (*palms)[2], int npalms) {
-    long best=-1;int reason=NVT_MISS_NONE;
+    int64_t best=-1;int reason=NVT_MISS_NONE;
     for (int c=0;c<nfound;++c) {
-        const long dx=found[c].x-slot->x,dy=found[c].y-slot->y,d=dx*dx+dy*dy;
+        const int64_t dx=(int64_t)found[c].x-slot->x,dy=(int64_t)found[c].y-slot->y,d=dx*dx+dy*dy;
         if (best>=0 && d>=best) continue;
         best=d;reason=used[c] ? NVT_MISS_TAKEN : found[c].peak<NVT_UP_THRESHOLD ? NVT_MISS_WEAK : NVT_MISS_FAR;
     }
     for (int p=0;p<npalms;++p) {
-        const long dx=palms[p][0]-slot->x,dy=palms[p][1]-slot->y,d=dx*dx+dy*dy;
+        const int64_t dx=(int64_t)palms[p][0]-slot->x,dy=(int64_t)palms[p][1]-slot->y,d=dx*dx+dy*dy;
         if (best<0 || d<best) {best=d;reason=NVT_MISS_PALM;}
     }
-    if (best>(long)TRACK_RADIUS*TRACK_RADIUS && reason!=NVT_MISS_NONE) reason=NVT_MISS_FAR;
-    if (reason == NVT_MISS_WEAK && best > (long)REJOIN_RADIUS * REJOIN_RADIUS) reason = NVT_MISS_FAR;
+    if (best>(int64_t)TRACK_RADIUS*TRACK_RADIUS && reason!=NVT_MISS_NONE) reason=NVT_MISS_FAR;
+    if (reason == NVT_MISS_WEAK && best > (int64_t)REJOIN_RADIUS * REJOIN_RADIUS) reason = NVT_MISS_FAR;
     return reason;
 }
 
 // The cost of giving a finger blob j (j >= nfound: no blob): the squared distance from where the finger is heading, the radius
 // squared for no blob, more than that for a blob out of reach or too weak to keep a finger.
-static long track_cost(const struct nvt_slot *slot, const struct nvt_contact *found, int nfound, int j, int predict) {
-    const long r2=(long)TRACK_RADIUS*TRACK_RADIUS;
+static int64_t track_cost(const struct nvt_slot *slot, const struct nvt_contact *found, int nfound, int j, int predict) {
+    const int64_t r2=(int64_t)TRACK_RADIUS*TRACK_RADIUS;
     if (j>=nfound) return r2;
-    if (found[j].peak<NVT_UP_THRESHOLD) return 4*r2;
+    if (found[j].peak<NVT_UP_THRESHOLD) return 4LL*r2;
     const int steps = predict ? slot->missed + 1 : 0;
-    const long px=slot->x+(long)slot->dx*steps,py=slot->y+(long)slot->dy*steps;
-    const long dx=found[j].x-px,dy=found[j].y-py,d=dx*dx+dy*dy;
-    const long limit = slot->missed ? (long)REJOIN_RADIUS * REJOIN_RADIUS : r2;
-    return d <= limit ? d : 4*r2;
+    const int64_t px=slot->x+(int64_t)slot->dx*steps,py=slot->y+(int64_t)slot->dy*steps;
+    const int64_t dx=(int64_t)found[j].x-px,dy=(int64_t)found[j].y-py,d=dx*dx+dy*dy;
+    const int64_t limit = slot->missed ? (int64_t)REJOIN_RADIUS * REJOIN_RADIUS : r2;
+    return d <= limit ? d : 4LL*r2;
 }
 
 // Least-cost assignment of the active fingers (rows) to the blobs plus one "no blob" column per finger (Hungarian method with
@@ -123,17 +123,17 @@ static void assign_tracks(const struct nvt_touch_core *core, const struct nvt_co
     // all their velocities through the stop can swap neighbours at the centre.
     const int predict = n <= 3;
     const int m=nfound+n;
-    long u[NVT_SLOTS+1]={0},v[COLUMNS+1]={0},minv[COLUMNS+1];
+    int64_t u[NVT_SLOTS+1]={0},v[COLUMNS+1]={0},minv[COLUMNS+1];
     int p[COLUMNS+1]={0},way[COLUMNS+1]={0};char used[COLUMNS+1];
     for (int i=1;i<=n;++i) {
         p[0]=i;int j0=0;
-        for (int j=0;j<=m;++j) {minv[j]=__LONG_MAX__;used[j]=0;}
+        for (int j=0;j<=m;++j) {minv[j]=INT64_MAX;used[j]=0;}
         do {
             used[j0]=1;
-            const int i0=p[j0];long delta=__LONG_MAX__;int j1=0;
+            const int i0=p[j0];int64_t delta=INT64_MAX;int j1=0;
             for (int j=1;j<=m;++j) {
                 if (used[j]) continue;
-                const long cur=track_cost(&core->slots[rows[i0]],found,nfound,j-1,predict)-u[i0]-v[j];
+                const int64_t cur=track_cost(&core->slots[rows[i0]],found,nfound,j-1,predict)-u[i0]-v[j];
                 if (cur<minv[j]) {minv[j]=cur;way[j]=j0;}
                 if (minv[j]<delta) {delta=minv[j];j1=j;}
             }
@@ -145,7 +145,7 @@ static void assign_tracks(const struct nvt_touch_core *core, const struct nvt_co
         } while (p[j0]);
         do {const int j1=way[j0];p[j0]=p[j1];j0=j1;} while (j0);
     }
-    const long r2=(long)TRACK_RADIUS*TRACK_RADIUS;
+    const int64_t r2=(int64_t)TRACK_RADIUS*TRACK_RADIUS;
     for (int j=1;j<=nfound;++j) {
         if (!p[j]) continue;
         const int s=rows[p[j]];
@@ -168,7 +168,7 @@ static void form_reference(struct nvt_touch_core *core) {
 }
 
 struct peak {int index, value;};
-struct blob {long sum_w, sum_row, sum_col; int peak, area, label;};
+struct blob {int64_t sum_w, sum_row, sum_col; int peak, area, label;};
 
 static int delta_at(const int16_t *m, const int16_t *ref, int index) {return (int)m[index]-(int)ref[index];}
 
@@ -237,7 +237,7 @@ int nvt_touch_process(struct nvt_touch_core *core, const int16_t *matrix, unsign
         label[i]=found | replaced[found]<<8;
     }
     if (overflow) ++core->peak_overflows;
-    if ((unsigned long)npeaks>core->peaks_max) core->peaks_max=(unsigned long)npeaks;
+    if ((uint64_t)npeaks>core->peaks_max) core->peaks_max=(uint64_t)npeaks;
     // A label names its peak and the peak's generation: nodes that flowed to a dropped maximum belong to nothing.
     for (int i=0;i<NVT_NODES;++i) if (label[i]>=0) label[i]=(label[i]>>8)==replaced[label[i]&0xff] ? (label[i]&0xff) : -1;
     // One finger can show two maxima a node or two apart (a ridge across it). Left as two blobs, the finger's centroid jumps by half a
@@ -292,8 +292,8 @@ int nvt_touch_process(struct nvt_touch_core *core, const int16_t *matrix, unsign
         struct blob *b=&blobs[label[i]];
         int floor=peaks[label[i]].value*NVT_CENTROID_FLOOR/100;if (floor<NVT_COORDINATE_REDUCE) floor=NVT_COORDINATE_REDUCE;
         int w=delta[i]-floor;if (w<0) w=0;
-        b->sum_w+=w;b->sum_row+=(long)w*kRowMap[i/NVT_COLUMNS]*NVT_SUPER_RESOLUTION;
-        b->sum_col+=(long)w*kColumnMap[i%NVT_COLUMNS]*NVT_SUPER_RESOLUTION;++b->area;
+        b->sum_w+=w;b->sum_row+=(int64_t)w*kRowMap[i/NVT_COLUMNS]*NVT_SUPER_RESOLUTION;
+        b->sum_col+=(int64_t)w*kColumnMap[i%NVT_COLUMNS]*NVT_SUPER_RESOLUTION;++b->area;
     }
     int nfound=0;
     int palms[MAX_PEAKS][2];int npalms=0;
@@ -347,7 +347,7 @@ int nvt_touch_process(struct nvt_touch_core *core, const int16_t *matrix, unsign
         found[best].x=slot->rx;found[best].y=slot->ry;
         if (ax<4*NVT_FUZZ && ay<4*NVT_FUZZ) {
             const int ox=slot->rx>px?slot->rx-px:px-slot->rx,oy=slot->ry>py?slot->ry-py:py-slot->ry;
-            ++core->jitter_frames;core->jitter_sum+=(unsigned long)(ax+ay);core->smoothed_sum+=(unsigned long)(ox+oy);
+            ++core->jitter_frames;core->jitter_sum+=(uint64_t)(ax+ay);core->smoothed_sum+=(uint64_t)(ox+oy);
             if (ax>core->jitter_max) core->jitter_max=ax;
             if (ay>core->jitter_max) core->jitter_max=ay;
             if (ox>core->smoothed_max) core->smoothed_max=ox;
@@ -361,7 +361,7 @@ int nvt_touch_process(struct nvt_touch_core *core, const int16_t *matrix, unsign
             core->slots[s].active=1;core->slots[s].tracking_id=free_tracking_id(core);core->slots[s].age=1;core->slots[s].missed=0;
             core->slots[s].x=found[c].x;core->slots[s].y=found[c].y;
             core->slots[s].rx=found[c].x;core->slots[s].ry=found[c].y;
-            core->slots[s].fx=(long)found[c].x*16;core->slots[s].fy=(long)found[c].y*16;core->slots[s].vx=core->slots[s].vy=0;
+            core->slots[s].fx=(int64_t)found[c].x*16LL;core->slots[s].fy=(int64_t)found[c].y*16LL;core->slots[s].vx=core->slots[s].vy=0;
             core->slots[s].dx=core->slots[s].dy=0;
             found[c].slot=s;found[c].tracking_id=core->slots[s].tracking_id;used_contact[c]=1;break;
         }
