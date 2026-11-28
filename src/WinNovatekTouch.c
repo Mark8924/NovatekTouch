@@ -321,25 +321,56 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
     if (!nvt_frame_header_valid(ext->frame_buf)) return;
     ext->last_counter = cnt;
 
-    /* Match TouchProbe.cpp: pass actual frame type and drop non-2/4 frames */
+    /* Match xiaomi-sheng-thp: drop non-2/4 frames and 0x1d stylus-header frames */
     unsigned ftype = nvt_frame_type(ext->frame_buf);
+    unsigned dtype = ext->frame_buf[NVT_THP_HEADER_LEN + 0x38U];
     if (ftype != 2U && ftype != 4U) return;
+    if (dtype == 0x1DU) {
+        if (ext->diag_frames < 30U) {
+            ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "DROP dt=0x1d stylus frame\r\n");
+            ext->diag_frames++;
+        }
+        return;
+    }
     nvt_frame_matrix(ext->frame_buf, ext->matrix_buf);
+
+    int mn = ext->matrix_buf[0], mx = ext->matrix_buf[0];
+    for (int q = 1; q < NVT_NODES; q++) {
+        if (ext->matrix_buf[q] < mn) mn = ext->matrix_buf[q];
+        if (ext->matrix_buf[q] > mx) mx = ext->matrix_buf[q];
+    }
+    /* Real NT36532E capacitance matrix is centered near ~10000; reject non-matrix / corrupt frames */
+    if (mn < 0 || mx > 25000) {
+        if (ext->diag_frames < 30U) {
+            char line[128];
+            size_t pos = 0;
+            nvt_append_str(line, &pos, sizeof(line), "DROP bad_mat t=");
+            nvt_append_i32(line, &pos, sizeof(line), (int)ftype);
+            nvt_append_str(line, &pos, sizeof(line), " dt=");
+            nvt_append_i32(line, &pos, sizeof(line), (int)dtype);
+            nvt_append_str(line, &pos, sizeof(line), " mn=");
+            nvt_append_i32(line, &pos, sizeof(line), mn);
+            nvt_append_str(line, &pos, sizeof(line), " mx=");
+            nvt_append_i32(line, &pos, sizeof(line), mx);
+            nvt_append_str(line, &pos, sizeof(line), "\r\n");
+            line[pos] = 0;
+            ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", line);
+            ext->diag_frames++;
+        }
+        return;
+    }
 
     struct nvt_contact contacts[NVT_SLOTS];
     int n = nvt_touch_process(ext->core, ext->matrix_buf, ftype, contacts, NVT_SLOTS);
     if (ext->diag_frames < 8U || (n > 0 && ext->diag_frames < 30U)) {
-        int mn = ext->matrix_buf[0], mx = ext->matrix_buf[0];
-        for (int q = 1; q < NVT_NODES; q++) {
-            if (ext->matrix_buf[q] < mn) mn = ext->matrix_buf[q];
-            if (ext->matrix_buf[q] > mx) mx = ext->matrix_buf[q];
-        }
         char line[192];
         size_t pos = 0;
         nvt_append_str(line, &pos, sizeof(line), "F#");
         nvt_append_i32(line, &pos, sizeof(line), (int)ext->diag_frames);
         nvt_append_str(line, &pos, sizeof(line), " t=");
         nvt_append_i32(line, &pos, sizeof(line), (int)ftype);
+        nvt_append_str(line, &pos, sizeof(line), " dt=");
+        nvt_append_i32(line, &pos, sizeof(line), (int)dtype);
         nvt_append_str(line, &pos, sizeof(line), " ref=");
         nvt_append_i32(line, &pos, sizeof(line), ext->core->have_reference);
         nvt_append_str(line, &pos, sizeof(line), " mn=");
