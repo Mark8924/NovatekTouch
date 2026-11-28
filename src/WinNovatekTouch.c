@@ -567,6 +567,13 @@ static NTSTATUS NvtAddDevice(PDRIVER_OBJECT DriverObject, PDEVICE_OBJECT Functio
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS NvtPower(PDEVICE_OBJECT Dev, PIRP Irp) {
+    HID_DEVICE_EXTENSION *h = (HID_DEVICE_EXTENSION *)Dev->DeviceExtension;
+    PoStartNextPowerIrp(Irp);
+    IoSkipCurrentIrpStackLocation(Irp);
+    return PoCallDriver(h->NextDeviceObject, Irp);
+}
+
 static NTSTATUS NvtPassThrough(PDEVICE_OBJECT Dev, PIRP Irp) {
     HID_DEVICE_EXTENSION *h = (HID_DEVICE_EXTENSION *)Dev->DeviceExtension;
     IoSkipCurrentIrpStackLocation(Irp);
@@ -580,6 +587,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath) 
     DriverObject->DriverExtension->AddDevice = NvtAddDevice;
     for (int i = 0; i <= IRP_MJ_MAXIMUM_FUNCTION; i++) DriverObject->MajorFunction[i] = NvtPassThrough;
     DriverObject->MajorFunction[IRP_MJ_INTERNAL_DEVICE_CONTROL] = NvtInternalIoctl;
+    DriverObject->MajorFunction[IRP_MJ_POWER] = NvtPower;
     DriverObject->MajorFunction[IRP_MJ_PNP] = NvtPnp;
 
     HID_MINIDRIVER_REGISTRATION reg = { 1, DriverObject, RegistryPath, sizeof(NVT_DEV_EXT), FALSE, {0} };
