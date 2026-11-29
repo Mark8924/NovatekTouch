@@ -151,6 +151,7 @@ typedef struct _NVT_DEV_EXT {
     unsigned       diag_frames;
     int            prev_count;
     NVT_HID_CONTACT prev_contacts[NVT_MAX_REPORT_CONTACTS];
+    volatile LONG in_d3;
 } NVT_DEV_EXT;
 
 static NVT_DEV_EXT *get_ext(PDEVICE_OBJECT Dev) {
@@ -485,6 +486,7 @@ static BOOLEAN NvtIsr(PKINTERRUPT Interrupt, PVOID ServiceContext) {
     if (!sm8550_gpio_intr_pending(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ))
         return FALSE;
     sm8550_gpio_intr_clear(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ);
+    if (__atomic_load_n(&ext->in_d3, __ATOMIC_ACQUIRE)) return TRUE;
     __atomic_store_n(&ext->work_pending, 1, __ATOMIC_RELEASE);
     KeInsertQueueDpc(&ext->irq_dpc, NULL, NULL);
     return TRUE;
@@ -668,6 +670,17 @@ static NTSTATUS NvtAddDevice(PDRIVER_OBJECT DriverObject, PDEVICE_OBJECT Functio
 
 static NTSTATUS NvtPower(PDEVICE_OBJECT Dev, PIRP Irp) {
     HID_DEVICE_EXTENSION *h = (HID_DEVICE_EXTENSION *)Dev->DeviceExtension;
+    NVT_DEV_EXT *ext = get_ext(Dev);
+    PIO_STACK_LOCATION sl = IoGetCurrentIrpStackLocation(Irp);
+    if (sl->MinorFunction == IRP_MN_SET_POWER && sl->Parameters.Power.Type == DevicePowerState) {
+        if (sl->Parameters.Power.State != PowerDeviceD0) {
+            __atomic_store_n(&ext->in_d3, 1, __ATOMIC_RELEASE);
+            if (ext->tlmm_va) sm8550_gpio_intr_arm(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ, 1, FALSE);
+        } else {
+            __atomic_store_n(&ext->in_d3, 0, __ATOMIC_RELEASE);
+            if (ext->tlmm_va && ext->irq_obj) sm8550_gpio_intr_arm(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ, 1, TRUE);
+        }
+    }
     PoStartNextPowerIrp(Irp);
     IoSkipCurrentIrpStackLocation(Irp);
     return PoCallDriver(h->NextDeviceObject, Irp);
