@@ -151,7 +151,12 @@ typedef struct _NVT_DEV_EXT {
     unsigned       diag_frames;
     int            prev_count;
     NVT_HID_CONTACT prev_contacts[NVT_MAX_REPORT_CONTACTS];
-    volatile LONG in_d3;
+    volatile LONG  in_d3;
+    volatile LONG  resume_pending;
+    volatile ULONG irq_count;
+    volatile ULONG frame_count;
+    volatile ULONG spi_err_count;
+    ULONG          consec_err;
 } NVT_DEV_EXT;
 
 static NVT_DEV_EXT *get_ext(PDEVICE_OBJECT Dev) {
@@ -314,13 +319,35 @@ static void nvt_append_str(char *dst, size_t *pos, size_t cap, const char *s) {
 
 static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
     uint8_t peek[NVT_THP_PEEK_LEN];
-    if (nvt_peek_frame_header(&ext->chip, peek) != 0) return;
-    if (!nvt_peek_valid(peek)) return;
+    if (nvt_peek_frame_header(&ext->chip, peek) != 0) {
+        __atomic_fetch_add(&ext->spi_err_count, 1U, __ATOMIC_RELAXED);
+        if (++ext->consec_err == 20U) {
+            ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtRecover: 20x spi_err -> re-start scanning\r\n");
+            (void)nvt_start_scanning(&ext->chip, &ext->fw_info);
+            ext->last_counter = UINT32_MAX;
+            ext->consec_err = 0U;
+        }
+        return;
+    }
+    if (!nvt_peek_valid(peek)) {
+        if (++ext->consec_err == 20U) {
+            ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtRecover: 20x bad_peek -> re-start scanning\r\n");
+            (void)nvt_start_scanning(&ext->chip, &ext->fw_info);
+            ext->last_counter = UINT32_MAX;
+            ext->consec_err = 0U;
+        }
+        return;
+    }
     unsigned cnt = nvt_peek_counter(peek);
     if (cnt == ext->last_counter) return;
-    if (nvt_read_frame(&ext->chip, ext->frame_buf) != 0) return;
+    if (nvt_read_frame(&ext->chip, ext->frame_buf) != 0) {
+        __atomic_fetch_add(&ext->spi_err_count, 1U, __ATOMIC_RELAXED);
+        return;
+    }
     if (!nvt_frame_header_valid(ext->frame_buf)) return;
+    ext->consec_err = 0U;
     ext->last_counter = cnt;
+    __atomic_fetch_add(&ext->frame_count, 1U, __ATOMIC_RELAXED);
 
     /* Match xiaomi-sheng-thp: drop non-2/4 frames and 0x1d stylus-header frames */
     unsigned ftype = nvt_frame_type(ext->frame_buf);
@@ -451,9 +478,55 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
     }
 }
 
+static VOID NvtReleaseAllContacts(NVT_DEV_EXT *ext) {
+    if (ext->prev_count <= 0) return;
+    NVT_HID_TOUCH_REPORT rep_local;
+    for (size_t i = 0; i < sizeof(rep_local); i++) ((uint8_t *)&rep_local)[i] = 0;
+    rep_local.report_id = NVT_REPORT_ID_TOUCH;
+    rep_local.scan_time = hid_scan_time_100us();
+    int out_n = ext->prev_count;
+    if (out_n > (int)NVT_MAX_REPORT_CONTACTS) out_n = (int)NVT_MAX_REPORT_CONTACTS;
+    for (int p = 0; p < out_n; p++) {
+        rep_local.contacts[p] = ext->prev_contacts[p];
+        rep_local.contacts[p].flags = 0x04U; /* Tip=0, InRange=0, Confidence=1 = clean lift */
+    }
+    ext->prev_count = 0;
+    rep_local.contact_count = (uint8_t)out_n;
+    PIRP irp = hid_take_read(&ext->read, FALSE);
+    if (!irp) return;
+    ULONG length = IoGetCurrentIrpStackLocation(irp)->Parameters.DeviceIoControl.OutputBufferLength;
+    if (irp->UserBuffer && length >= sizeof(NVT_HID_TOUCH_REPORT)) {
+        *(NVT_HID_TOUCH_REPORT *)irp->UserBuffer = rep_local;
+        hid_complete_irp(irp, STATUS_SUCCESS, sizeof(NVT_HID_TOUCH_REPORT));
+    } else {
+        hid_complete_irp(irp, STATUS_BUFFER_TOO_SMALL, 0);
+    }
+}
+
 static VOID NvtIrqWorkItem(PDEVICE_OBJECT Dev, PVOID Context) {
     (void)Dev;
     NVT_DEV_EXT *ext = (NVT_DEV_EXT *)Context;
+    if (__atomic_exchange_n(&ext->resume_pending, 0, __ATOMIC_ACQ_REL) != 0) {
+        char line[128];
+        size_t pos = 0;
+        nvt_append_str(line, &pos, sizeof(line), "NvtResume: irq=");
+        nvt_append_i32(line, &pos, sizeof(line), (int)__atomic_load_n(&ext->irq_count, __ATOMIC_RELAXED));
+        nvt_append_str(line, &pos, sizeof(line), " frm=");
+        nvt_append_i32(line, &pos, sizeof(line), (int)__atomic_load_n(&ext->frame_count, __ATOMIC_RELAXED));
+        nvt_append_str(line, &pos, sizeof(line), " err=");
+        nvt_append_i32(line, &pos, sizeof(line), (int)__atomic_load_n(&ext->spi_err_count, __ATOMIC_RELAXED));
+        nvt_append_str(line, &pos, sizeof(line), " g25=");
+        nvt_append_i32(line, &pos, sizeof(line), sm8550_gpio_read(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ) ? 1 : 0);
+        nvt_append_str(line, &pos, sizeof(line), "\r\n");
+        line[pos] = 0;
+        ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", line);
+    }
+    if (__atomic_load_n(&ext->in_d3, __ATOMIC_ACQUIRE)) {
+        NvtReleaseAllContacts(ext);
+        __atomic_store_n(&ext->work_queued, 0, __ATOMIC_RELEASE);
+        ExReleaseRundownProtection(&ext->work_rundown);
+        return;
+    }
     for (unsigned loops = 0; loops < 4U; ++loops) {
         if (__atomic_exchange_n(&ext->work_pending, 0, __ATOMIC_ACQ_REL) == 0 && loops > 0)
             break;
@@ -486,6 +559,7 @@ static BOOLEAN NvtIsr(PKINTERRUPT Interrupt, PVOID ServiceContext) {
     if (!sm8550_gpio_intr_pending(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ))
         return FALSE;
     sm8550_gpio_intr_clear(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ);
+    __atomic_fetch_add(&ext->irq_count, 1U, __ATOMIC_RELAXED);
     if (__atomic_load_n(&ext->in_d3, __ATOMIC_ACQUIRE)) return TRUE;
     __atomic_store_n(&ext->work_pending, 1, __ATOMIC_RELEASE);
     KeInsertQueueDpc(&ext->irq_dpc, NULL, NULL);
@@ -553,7 +627,8 @@ static NTSTATUS NvtStart(PDEVICE_OBJECT Dev, PDEVICE_OBJECT Pdo, NVT_DEV_EXT *ex
     sm8550_gpio_intr_arm(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ, 1, FALSE);
     for (uint32_t pin = SHENG_GPIO_TOUCH_SPI_MISO; pin <= SHENG_GPIO_TOUCH_SPI_CS; ++pin)
         sm8550_gpio_cfg(ext->tlmm_va, pin, 1, 2, TLMM_PULL_NONE, FALSE);
-    sm8550_gpio_cfg(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ, 0, 0, TLMM_PULL_UP, FALSE);
+    /* Match mainline sm8550-xiaomi-sheng.dts: GPIO 25 rising-edge push-pull IRQ (bias-disable) */
+    sm8550_gpio_cfg(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ, 0, 0, TLMM_PULL_NONE, FALSE);
     if (!nvt_prepare_spi(ext)) {
         ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtStart: FAIL spi/dma\r\n");
         return STATUS_DEVICE_NOT_READY;
@@ -582,7 +657,7 @@ static NTSTATUS NvtStart(PDEVICE_OBJECT Dev, PDEVICE_OBJECT Pdo, NVT_DEV_EXT *ex
         ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtStart: FAIL load_firmware\r\n");
         return status;
     }
-    ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtStart: OK fw_loaded+scanning\r\n");
+    ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtStart v2.1.0.0: OK fw_loaded+scanning+tlmm_guard\r\n");
 
     ExInitializeRundownProtection(&ext->work_rundown);
     KeInitializeDpc(&ext->irq_dpc, NvtIrqDpc, Dev);
@@ -598,8 +673,25 @@ static NTSTATUS NvtStart(PDEVICE_OBJECT Dev, PDEVICE_OBJECT Pdo, NVT_DEV_EXT *ex
     connection.LineBased.ServiceContext = Dev;
     status = IoConnectInterruptEx(&connection);
     if (NT_SUCCESS(status)) {
+        uint32_t stray_pin = 0xFFFFFFFFU, stray_cfg = 0U;
+        uint32_t stray_cnt = sm8550_tlmm_mask_stray_irqs(ext->tlmm_va, &stray_pin, &stray_cfg);
+        if (stray_cnt > 0U) {
+            char line[96];
+            size_t pos = 0;
+            nvt_append_str(line, &pos, sizeof(line), "TLMM: masked stray=");
+            nvt_append_i32(line, &pos, sizeof(line), (int)stray_cnt);
+            nvt_append_str(line, &pos, sizeof(line), " first_pin=");
+            nvt_append_i32(line, &pos, sizeof(line), (int)stray_pin);
+            nvt_append_str(line, &pos, sizeof(line), "\r\n");
+            line[pos] = 0;
+            ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", line);
+        }
         hid_enable_read(&ext->read);
         sm8550_gpio_intr_arm(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ, 1, TRUE);
+        if (sm8550_gpio_read(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ)) {
+            __atomic_store_n(&ext->work_pending, 1, __ATOMIC_RELEASE);
+            KeInsertQueueDpc(&ext->irq_dpc, NULL, NULL);
+        }
     }
     return status;
 }
@@ -676,9 +768,19 @@ static NTSTATUS NvtPower(PDEVICE_OBJECT Dev, PIRP Irp) {
         if (sl->Parameters.Power.State != PowerDeviceD0) {
             __atomic_store_n(&ext->in_d3, 1, __ATOMIC_RELEASE);
             if (ext->tlmm_va) sm8550_gpio_intr_arm(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ, 1, FALSE);
+            if (ext->irq_obj) KeInsertQueueDpc(&ext->irq_dpc, NULL, NULL);
         } else {
             __atomic_store_n(&ext->in_d3, 0, __ATOMIC_RELEASE);
-            if (ext->tlmm_va && ext->irq_obj) sm8550_gpio_intr_arm(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ, 1, TRUE);
+            ext->last_counter = UINT32_MAX;
+            ext->consec_err = 0U;
+            if (ext->tlmm_va && ext->irq_obj) {
+                (void)sm8550_tlmm_mask_stray_irqs(ext->tlmm_va, NULL, NULL);
+                sm8550_gpio_intr_arm(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ, 1, TRUE);
+                __atomic_store_n(&ext->resume_pending, 1, __ATOMIC_RELEASE);
+                if (sm8550_gpio_read(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ))
+                    __atomic_store_n(&ext->work_pending, 1, __ATOMIC_RELEASE);
+                KeInsertQueueDpc(&ext->irq_dpc, NULL, NULL);
+            }
         }
     }
     PoStartNextPowerIrp(Irp);
