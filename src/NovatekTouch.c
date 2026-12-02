@@ -152,6 +152,8 @@ typedef struct _NVT_DEV_EXT {
     int            prev_count;
     NVT_HID_CONTACT prev_contacts[NVT_MAX_REPORT_CONTACTS];
     volatile LONG  in_d3;
+    volatile LONG  stopping;
+    volatile LONG  release_pending;
     volatile LONG  resume_pending;
     volatile ULONG irq_count;
     volatile ULONG frame_count;
@@ -256,7 +258,7 @@ static BOOLEAN nvt_prepare_spi(NVT_DEV_EXT *ext) {
     ext->spi.se = (struct geni_io){ (void *)ext->spi_va, nvt_reg_read, nvt_reg_write, nvt_win_delay_us };
     ext->spi.wrapper = (struct geni_io){ (void *)ext->wrapper_va, nvt_reg_read, nvt_reg_write, nvt_win_delay_us };
     ext->spi.poll_limit = 100000;
-    ext->spi.poll_only = 2;
+    ext->spi.poll_only = 1;
     if (geni_spi_read_info(&ext->spi) || ext->spi.info.protocol != GENI_PROTO_SPI)
         return FALSE;
     if (ext->spi.info.fifo_disabled && !nvt_prepare_dma(ext))
@@ -456,12 +458,6 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
         }
     }
 
-    /* Update previous active set */
-    ext->prev_count = n;
-    for (int i = 0; i < n; i++) {
-        ext->prev_contacts[i] = rep_local.contacts[i];
-    }
-
     /* Do not spam idle empty reports when no finger is down and none just lifted */
     if (out_n == 0) return;
     rep_local.contact_count = (uint8_t)out_n;
@@ -469,6 +465,11 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
     PIRP irp = hid_take_read(&ext->read, FALSE);
     if (!irp)
         return;
+    /* Update previous active set ONLY after confirming a HID READ IRP is completing */
+    ext->prev_count = n;
+    for (int i = 0; i < n; i++) {
+        ext->prev_contacts[i] = rep_local.contacts[i];
+    }
     ULONG length = IoGetCurrentIrpStackLocation(irp)->Parameters.DeviceIoControl.OutputBufferLength;
     if (irp->UserBuffer && length >= sizeof(NVT_HID_TOUCH_REPORT)) {
         *(NVT_HID_TOUCH_REPORT *)irp->UserBuffer = rep_local;
@@ -521,11 +522,14 @@ static VOID NvtIrqWorkItem(PDEVICE_OBJECT Dev, PVOID Context) {
         line[pos] = 0;
         ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", line);
     }
-    if (__atomic_load_n(&ext->in_d3, __ATOMIC_ACQUIRE)) {
+    if (__atomic_exchange_n(&ext->release_pending, 0, __ATOMIC_ACQ_REL) != 0 ||
+        __atomic_load_n(&ext->in_d3, __ATOMIC_ACQUIRE)) {
         NvtReleaseAllContacts(ext);
-        __atomic_store_n(&ext->work_queued, 0, __ATOMIC_RELEASE);
-        ExReleaseRundownProtection(&ext->work_rundown);
-        return;
+        if (__atomic_load_n(&ext->in_d3, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&ext->work_queued, 0, __ATOMIC_RELEASE);
+            ExReleaseRundownProtection(&ext->work_rundown);
+            return;
+        }
     }
     for (unsigned loops = 0; loops < 4U; ++loops) {
         if (__atomic_exchange_n(&ext->work_pending, 0, __ATOMIC_ACQ_REL) == 0 && loops > 0)
@@ -535,7 +539,9 @@ static VOID NvtIrqWorkItem(PDEVICE_OBJECT Dev, PVOID Context) {
             break;
     }
     __atomic_store_n(&ext->work_queued, 0, __ATOMIC_RELEASE);
-    if (__atomic_load_n(&ext->work_pending, __ATOMIC_ACQUIRE))
+    if (__atomic_load_n(&ext->stopping, __ATOMIC_ACQUIRE) == 0 &&
+        (__atomic_load_n(&ext->work_pending, __ATOMIC_ACQUIRE) ||
+         __atomic_load_n(&ext->release_pending, __ATOMIC_ACQUIRE)))
         KeInsertQueueDpc(&ext->irq_dpc, NULL, NULL);
     ExReleaseRundownProtection(&ext->work_rundown);
 }
@@ -697,17 +703,19 @@ static NTSTATUS NvtStart(PDEVICE_OBJECT Dev, PDEVICE_OBJECT Pdo, NVT_DEV_EXT *ex
 }
 
 static VOID NvtStop(NVT_DEV_EXT *ext) {
+    __atomic_store_n(&ext->stopping, 1, __ATOMIC_RELEASE);
     hid_stop_reads(&ext->read, STATUS_DEVICE_NOT_READY);
     if (ext->irq_obj) {
         sm8550_gpio_intr_arm(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ, 1, FALSE);
         IO_DISCONNECT_INTERRUPT_PARAMETERS connection = { CONNECT_LINE_BASED, { ext->irq_obj } };
         IoDisconnectInterruptEx(&connection);
         ext->irq_obj = NULL;
-        KeRemoveQueueDpc(&ext->irq_dpc);
-        KeFlushQueuedDpcs();
     }
     if (ext->work_item) {
+        /* Wait for rundown BEFORE flushing DPCs & freeing work_item (eliminates UAF race) */
         ExWaitForRundownProtectionRelease(&ext->work_rundown);
+        KeRemoveQueueDpc(&ext->irq_dpc);
+        KeFlushQueuedDpcs();
         IoFreeWorkItem(ext->work_item);
         ext->work_item = NULL;
     }
@@ -767,6 +775,7 @@ static NTSTATUS NvtPower(PDEVICE_OBJECT Dev, PIRP Irp) {
     if (sl->MinorFunction == IRP_MN_SET_POWER && sl->Parameters.Power.Type == DevicePowerState) {
         if (sl->Parameters.Power.State != PowerDeviceD0) {
             __atomic_store_n(&ext->in_d3, 1, __ATOMIC_RELEASE);
+            __atomic_store_n(&ext->release_pending, 1, __ATOMIC_RELEASE);
             if (ext->tlmm_va) sm8550_gpio_intr_arm(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ, 1, FALSE);
             if (ext->irq_obj) KeInsertQueueDpc(&ext->irq_dpc, NULL, NULL);
         } else {
