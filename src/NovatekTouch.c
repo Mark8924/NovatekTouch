@@ -164,6 +164,8 @@ typedef struct _NVT_DEV_EXT {
     volatile ULONG gic_heal_count;
     volatile uint32_t last_stray_pin;
     volatile uint32_t last_stray_cfg;
+    uint32_t       saved_gic_prio;
+    ULONG          wd_alive_logs;
     ULONG          consec_err;
     KEVENT         stop_ev;
     PVOID          wd_thread;
@@ -347,6 +349,14 @@ static void nvt_append_i32(char *dst, size_t *pos, size_t cap, int v) {
 
 static void nvt_append_str(char *dst, size_t *pos, size_t cap, const char *s) {
     while (*s && *pos + 1 < cap) dst[(*pos)++] = *s++;
+}
+
+static void nvt_append_hex32(char *dst, size_t *pos, size_t cap, uint32_t v) {
+    static const char hx[] = "0123456789ABCDEF";
+    nvt_append_str(dst, pos, cap, "0x");
+    for (int sh = 28; sh >= 0; sh -= 4) {
+        if (*pos + 1 < cap) dst[(*pos)++] = hx[(v >> sh) & 0xFU];
+    }
 }
 
 static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
@@ -538,8 +548,10 @@ static void nvt_recover_chip(NVT_DEV_EXT *ext, const char *tag) {
     const char *res = "alive";
     uint8_t peek[NVT_THP_PEEK_LEN];
     uint32_t stray_pin = 0xFFFFFFFFU, stray_cfg = 0U, stray_cnt = 0U;
-    uint32_t gic_en = 1U, gic_pend = 0U, gic_act = 0U;
+    SM8550_GIC_SPI_INFO gi = { 1U, 0U, 0U, 1U, 0x80U, 0U, 0ULL };
+    SM8550_GIC_SPI_INFO gi_pre = gi;
     BOOLEAN healed_gic = FALSE;
+    BOOLEAN is_wd = (tag && tag[0] == 'N' && tag[1] == 'v' && tag[2] == 't' && tag[3] == 'W');
 
     (void)nvt_vote_qup1_and_pins(ext);
     if (ext->tlmm_va) {
@@ -576,18 +588,42 @@ static void nvt_recover_chip(NVT_DEV_EXT *ext, const char *tag) {
             sm8550_gpio_intr_arm(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ, 1, TRUE);
         }
         if (ext->gicd_va && ext->irq_obj &&
-            sm8550_gic_spi_state(ext->gicd_va, SM8550_GSIV_TLMM_SUMMARY, &gic_en, &gic_pend, &gic_act) &&
-            gic_en == 0U) {
-            /* Re-enable GSIV 240 ONLY after sweeping all stray TLMM pins and confirming pin 25 armed */
-            (void)sm8550_tlmm_mask_stray_irqs(ext->tlmm_va, NULL, NULL);
-            sm8550_gpio_intr_clear(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ);
-            sm8550_gic_spi_reenable(ext->gicd_va, SM8550_GSIV_TLMM_SUMMARY);
-            __atomic_fetch_add(&ext->gic_heal_count, 1U, __ATOMIC_RELAXED);
-            healed_gic = TRUE;
+            sm8550_gic_spi_info(ext->gicd_va, SM8550_GSIV_TLMM_SUMMARY, &gi)) {
+            gi_pre = gi;
+            if (ext->saved_gic_prio == 0U && gi.en == 1U && gi.prio > 0U && gi.prio < 0xF0U)
+                ext->saved_gic_prio = gi.prio;
+            BOOLEAN need_heal = (gi.en == 0U);
+            if (!need_heal && gi.en == 1U && gi.pend == 1U && gi.act == 0U) {
+                ULONG before_irq = __atomic_load_n(&ext->irq_count, __ATOMIC_RELAXED);
+                ws_sleep_ms(2);
+                SM8550_GIC_SPI_INFO gi2;
+                if (sm8550_gic_spi_info(ext->gicd_va, SM8550_GSIV_TLMM_SUMMARY, &gi2) &&
+                    gi2.en == 1U && gi2.pend == 1U && gi2.act == 0U &&
+                    __atomic_load_n(&ext->irq_count, __ATOMIC_RELAXED) == before_irq) {
+                    gi_pre = gi2;
+                    need_heal = TRUE;
+                }
+            }
+            if (need_heal) {
+                /* Heal disabled OR wedged-pending GSIV 240 AFTER sweeping stray TLMM pins */
+                (void)sm8550_tlmm_mask_stray_irqs(ext->tlmm_va, NULL, NULL);
+                sm8550_gpio_intr_clear(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ);
+                sm8550_gic_spi_heal_stuck(ext->gicd_va, SM8550_GSIV_TLMM_SUMMARY, ext->saved_gic_prio);
+                __atomic_fetch_add(&ext->gic_heal_count, 1U, __ATOMIC_RELAXED);
+                (void)sm8550_gic_spi_info(ext->gicd_va, SM8550_GSIV_TLMM_SUMMARY, &gi);
+                healed_gic = TRUE;
+            }
         }
     }
 
-    char line[224];
+    /* Avoid spamming NTFS every 4s during healthy idle; always log Resume, reloads, heals, or abnormal GIC state. */
+    if (is_wd && !healed_gic && ok && stray_cnt == 0U && gi.en == 1U && gi.pend == 0U) {
+        ULONG cnt = ++ext->wd_alive_logs;
+        if (cnt > 2U && (cnt % 64U) != 0U)
+            return;
+    }
+
+    char line[288];
     size_t pos = 0;
     nvt_append_str(line, &pos, sizeof(line), tag);
     nvt_append_str(line, &pos, sizeof(line), ": res=");
@@ -601,12 +637,24 @@ static void nvt_recover_chip(NVT_DEV_EXT *ext, const char *tag) {
     nvt_append_str(line, &pos, sizeof(line), " g25=");
     nvt_append_i32(line, &pos, sizeof(line), sm8550_gpio_read(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ) ? 1 : 0);
     nvt_append_str(line, &pos, sizeof(line), " gic240=");
-    nvt_append_i32(line, &pos, sizeof(line), (int)gic_en);
+    nvt_append_i32(line, &pos, sizeof(line), (int)gi_pre.en);
     nvt_append_str(line, &pos, sizeof(line), "/");
-    nvt_append_i32(line, &pos, sizeof(line), (int)gic_pend);
+    nvt_append_i32(line, &pos, sizeof(line), (int)gi_pre.pend);
     nvt_append_str(line, &pos, sizeof(line), "/");
-    nvt_append_i32(line, &pos, sizeof(line), (int)gic_act);
-    if (healed_gic) nvt_append_str(line, &pos, sizeof(line), "(HEALED)");
+    nvt_append_i32(line, &pos, sizeof(line), (int)gi_pre.act);
+    nvt_append_str(line, &pos, sizeof(line), " pr=");
+    nvt_append_hex32(line, &pos, sizeof(line), gi_pre.prio);
+    nvt_append_str(line, &pos, sizeof(line), " gr=");
+    nvt_append_i32(line, &pos, sizeof(line), (int)gi_pre.grp);
+    nvt_append_str(line, &pos, sizeof(line), " cf=");
+    nvt_append_i32(line, &pos, sizeof(line), (int)gi_pre.cfg);
+    nvt_append_str(line, &pos, sizeof(line), " rt=");
+    nvt_append_hex32(line, &pos, sizeof(line), (uint32_t)(gi_pre.irouter & 0xFFFFFFFFULL));
+    if (healed_gic) {
+        nvt_append_str(line, &pos, sizeof(line), "->HEALED(rt=");
+        nvt_append_hex32(line, &pos, sizeof(line), (uint32_t)(gi.irouter & 0xFFFFFFFFULL));
+        nvt_append_str(line, &pos, sizeof(line), ")");
+    }
     nvt_append_str(line, &pos, sizeof(line), " stray=");
     nvt_append_i32(line, &pos, sizeof(line), (int)__atomic_load_n(&ext->stray_isr_count, __ATOMIC_RELAXED));
     uint32_t lpin = __atomic_load_n(&ext->last_stray_pin, __ATOMIC_RELAXED);
@@ -674,15 +722,16 @@ static VOID NTAPI NvtWatchdogThread(PVOID Context) {
         ULONG cur_irq = __atomic_load_n(&ext->irq_count, __ATOMIC_RELAXED);
         uint32_t icfg = mmio_read32(ext->tlmm_va, TLMM_GPIO_INTR_CFG(SHENG_GPIO_TOUCH_IRQ));
         BOOLEAN irq_disarmed = ((icfg & 0xFFU) != 0x77U);
-        uint32_t gic_en = 1U;
+        uint32_t gic_en = 1U, gic_pend = 0U, gic_act = 0U;
         if (ext->gicd_va)
-            (void)sm8550_gic_spi_state(ext->gicd_va, SM8550_GSIV_TLMM_SUMMARY, &gic_en, NULL, NULL);
+            (void)sm8550_gic_spi_state(ext->gicd_va, SM8550_GSIV_TLMM_SUMMARY, &gic_en, &gic_pend, &gic_act);
+        BOOLEAN gic_wedged = (gic_en == 0U) || (gic_en == 1U && gic_pend == 1U && gic_act == 0U && cur_irq == last_irq);
         if (cur_irq != last_irq) {
             idle_ticks = 0U;
         } else {
             idle_ticks++;
         }
-        if (gic_en == 0U || irq_disarmed || idle_ticks >= 2U) {
+        if (gic_wedged || irq_disarmed || idle_ticks >= 2U) {
             idle_ticks = 0U;
             __atomic_store_n(&ext->wd_pending, 1, __ATOMIC_RELEASE);
             KeInsertQueueDpc(&ext->irq_dpc, NULL, NULL);
@@ -821,7 +870,7 @@ static NTSTATUS NvtStart(PDEVICE_OBJECT Dev, PDEVICE_OBJECT Pdo, NVT_DEV_EXT *ex
         ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtStart: FAIL load_firmware\r\n");
         return status;
     }
-    ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtStart v2.2.1.0: OK fw_loaded+scanning+isr_stray_defend+gic240_selfheal\r\n");
+    ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtStart v2.2.2.0: OK fw_loaded+scanning+isr_stray_defend+gic240_stuck_selfheal\r\n");
 
     ExInitializeRundownProtection(&ext->work_rundown);
     KeInitializeDpc(&ext->irq_dpc, NvtIrqDpc, Dev);
