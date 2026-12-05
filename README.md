@@ -1,9 +1,17 @@
 # NovatekTouch
 
-Novatek NT36532E GENI SPI touchscreen, THP, and Xiaomi Pen stylus KMDF/HID driver for Windows 11 ARM64 on Xiaomi Pad 6S Pro (`sheng`).
+Novatek NT36532E GENI SPI touchscreen, THP, and Xiaomi Pen stylus KMDF/HID driver (`NovatekTouch.inf`, v2.2.2.0) for Windows 11 ARM64 on Xiaomi Pad 6S Pro (`sheng`).
 
-Part of the [`rponeawa/Sheng`](https://github.com/rponeawa/Sheng) modular Windows 11 ARM64 driver stack.
+## Contents
+
+- **NT36532E Multi-Touch & Stylus Stack** (`src/NovatekTouch.c`, `src/NvtTouchCore.c`, `src/NvtProtocol.c`, `src/GeniSpi.c`, `src/SmmuBypass.h`, `src/TouchBoard.h`):
+  - GENI SPI high-rate touch & Xiaomi Pen stylus HID reporting
+  - GSIV 240 ISR stray-IRQ defense and wedged `1/1/0` GIC-600 self-heal on `DISP_OFF` (25 ms confirm window)
+
+Part of [`SharkyWoA/SharkyWoA-sheng`](https://github.com/SharkyWoA/SharkyWoA-sheng).
 
 ## License
 
-This repository is licensed under the **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)**. See [LICENSE](LICENSE) for the full license text.
+This project is free software: you can redistribute it and/or modify it under the terms of the **GNU Affero General Public License** as published by the Free Software Foundation, either **version 3** of the License, or (at your option) any later version (`AGPL-3.0-or-later`).
+
+This program is distributed in the hope that it will be useful, but **WITHOUT ANY WARRANTY**; without even the implied warranty of **MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE**. See the [LICENSE](LICENSE) file for the full GNU Affero General Public License v3.0 text.
