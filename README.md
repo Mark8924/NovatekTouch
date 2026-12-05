@@ -1,5 +1,8 @@
 # NovatekTouch
 
+> [!CAUTION]
+> **分发声明：请勿将本项目及其发布文件发布或转载至酷安，严禁使用任何中国的网盘进行分发。**
+
 Novatek NT36532E GENI SPI touchscreen, THP, and Xiaomi Pen stylus KMDF/HID driver (`NovatekTouch.inf`, v2.2.2.0) for Windows 11 ARM64 on Xiaomi Pad 6S Pro (`sheng`).
 
 ## Contents
