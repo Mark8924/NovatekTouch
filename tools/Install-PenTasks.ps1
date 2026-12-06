@@ -1,6 +1,6 @@
-param([switch]$Pressure, [switch]$Dock, [ValidatePattern('^[0-9A-Fa-f]{12}$')][string]$PenAddress)
+param([switch]$Pressure, [switch]$Dock, [switch]$Buttons, [ValidatePattern('^[0-9A-Fa-f]{12}$')][string]$PenAddress)
 $ErrorActionPreference = 'Stop'
-if (!$Pressure -and !$Dock) { throw 'Specify -Pressure and/or -Dock' }
+if (!$Pressure -and !$Dock -and !$Buttons) { throw 'Specify -Pressure, -Dock and/or -Buttons' }
 $out = Join-Path (Split-Path $PSScriptRoot) 'out'
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
@@ -34,4 +34,16 @@ if ($Dock) {
     $name = 'Sheng M80p Pen Dock Notifications'
     $options = if ($PenAddress) { "-PenAddress $PenAddress" } else { '' }
     Install-Task $name "$dir\Watch-PenDock.ps1" $options
+}
+if ($Buttons) {
+    $dir = Join-Path $env:LOCALAPPDATA 'Sheng\M80pButtons'
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $name = 'Sheng M80p Pen Buttons'
+    $exe = "$out\M80pPenButtons.exe"
+    $hash = (Get-FileHash $exe).Hash
+    $target = "$dir\M80pPenButtons.exe"
+    if ((Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue).State -eq 'Running') { Stop-ScheduledTask -TaskName $name }
+    if (!(Test-Path $target) -or $hash -ne (Get-FileHash $target).Hash) { Copy-Item $exe $target -Force }
+    Copy-Item "$PSScriptRoot\pen-buttons\Start-PenButtons.ps1" $dir -Force
+    Install-Task $name "$dir\Start-PenButtons.ps1" ''
 }

@@ -124,16 +124,17 @@ static const uint8_t g_NvtHidReportDesc[] = {
     0xC0,
     0x05,0x0D, 0x09,0x02, 0xA1,0x01, 0x85,0x04, /* Pen, report 4 */
     0x09,0x20, 0xA1,0x00, /* Physical Stylus */
-    0x09,0x42, 0x09,0x32, /* Tip Switch, In Range */
-    0x15,0, 0x25,1, 0x35,0, 0x45,1, 0x75,1, 0x95,2, 0x81,2,
-    0x75,6, 0x95,1, 0x81,3,
+    0x09,0x42, 0x09,0x32, 0x09,0x44, /* Tip Switch, In Range, Barrel Switch */
+    0x15,0, 0x25,1, 0x35,0, 0x45,1, 0x75,1, 0x95,3, 0x81,2,
+    0x75,5, 0x95,1, 0x81,3,
     0x05,1, 0x55,0x0E, 0x65,0x11, 0x75,16, 0x95,1,
     0x09,0x30, 0x26,0x0F,0x77, 0x46,0x4B,0x0A, 0x81,2,
     0x09,0x31, 0x26,0x5F,0x4F, 0x46,0xDD,0x06, 0x81,2,
     0x05,0x0D, 0x09,0x30, 0x55,0, 0x65,0, 0x26,0xFF,0x1F, 0x46,0xFF,0x1F, 0x81,2,
     0xC0,0xC0,
     /* Private pressure input from the paired M80p BLE collection. */
-    0x06,0,0xFF, 0x09,1, 0xA1,1, 0x85,6, 0x09,2, 0x75,16, 0x95,1, 0xB1,2, 0xC0
+    0x06,0,0xFF, 0x09,1, 0xA1,1, 0x85,6, 0x09,2, 0x75,16, 0x95,1, 0xB1,2,
+    0x85,7, 0x09,3, 0x75,16, 0x95,1, 0xB1,2, 0xC0
 };
 
 static const HID_DESCRIPTOR g_NvtHidDesc = {
@@ -168,6 +169,7 @@ typedef struct _NVT_DEV_EXT {
     int            pen_in_range;
     struct m80_axis_history pen_axes;
     uint64_t       pressure_sample;
+    uint64_t       barrel_deadline;
     int            pen_contact_seen;
     int            pen_frame_seen;
     unsigned       pen_diag_count, pen_diag_reasons;
@@ -440,7 +442,10 @@ static enum hover_result NvtReportHover(NVT_DEV_EXT *ext, int active, uint16_t x
         } else { ext->tip_state = 2; }
     }
     if (!pressure) ext->tip_state = 0;
-    uint8_t report[] = {4, active ? (pressure ? 3 : 2) : 0, (uint8_t)out_x, (uint8_t)(out_x >> 8), (uint8_t)out_y, (uint8_t)(out_y >> 8), (uint8_t)pressure, (uint8_t)(pressure >> 8)};
+    uint8_t flags = active ? (pressure ? 3 : 2) : 0;
+    uint64_t deadline = __atomic_load_n(&ext->barrel_deadline, __ATOMIC_ACQUIRE);
+    if (active && deadline && (uint64_t)KeQueryPerformanceCounter(NULL).QuadPart < deadline) flags |= 4;
+    uint8_t report[] = {4, flags, (uint8_t)out_x, (uint8_t)(out_x >> 8), (uint8_t)out_y, (uint8_t)(out_y >> 8), (uint8_t)pressure, (uint8_t)(pressure >> 8)};
     for (size_t i = 0; i < sizeof(report); ++i) ((uint8_t *)irp->UserBuffer)[i] = report[i];
     ext->pen_in_range = active;
     ext->pen_x = x;
@@ -964,6 +969,13 @@ static NTSTATUS NvtInternalIoctl(PDEVICE_OBJECT Dev, PIRP Irp) {
                 __atomic_store_n(&ext->pressure_sample, p ? (now << 16) | p : 0, __ATOMIC_RELEASE);
                 st = STATUS_SUCCESS; info = 3;
             }
+        } else if (packet->reportId == 7 && packet->reportBuffer && packet->reportBufferLen == 3 &&
+                   packet->reportBuffer[1] <= 1 && packet->reportBuffer[2] == 0) {
+            LARGE_INTEGER hz;
+            uint64_t now = (uint64_t)KeQueryPerformanceCounter(&hz).QuadPart;
+            uint64_t deadline = packet->reportBuffer[1] ? now + (uint64_t)hz.QuadPart / 2U : 0;
+            __atomic_store_n(&ext->barrel_deadline, deadline, __ATOMIC_RELEASE);
+            st = STATUS_SUCCESS; info = 3;
         }
     } else if (code == IOCTL_HID_GET_FEATURE && Irp->UserBuffer) {
         HID_XFER_PACKET *packet = (HID_XFER_PACKET *)Irp->UserBuffer;
@@ -1038,7 +1050,7 @@ static NTSTATUS NvtStart(PDEVICE_OBJECT Dev, PDEVICE_OBJECT Pdo, NVT_DEV_EXT *ex
         ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtStart: FAIL load_firmware\r\n");
         return status;
     }
-    ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtStart v2.3.0.11: OK\r\n");
+    ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtStart v2.3.0.12: OK\r\n");
     NvtLogPenMode(&ext->chip);
 
     KeInitializeDpc(&ext->irq_dpc, NvtIrqDpc, Dev);

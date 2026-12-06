@@ -3,7 +3,7 @@
 > [!CAUTION]
 > **分发声明：请勿将本项目及其发布文件发布或转载至酷安，严禁使用任何中国的网盘进行分发。**
 
-Novatek NT36532E GENI SPI touchscreen, THP, and Xiaomi Pen stylus driver (`NovatekTouch.inf`, v2.3.0.11) for Windows 11 ARM64 on Xiaomi Pad 6S Pro (`sheng`).
+Novatek NT36532E GENI SPI touchscreen, THP, and Xiaomi Pen stylus driver (`NovatekTouch.inf`, v2.3.0.12) for Windows 11 ARM64 on Xiaomi Pad 6S Pro (`sheng`).
 
 ## Xiaomi Focus Pen (M80p)
 
@@ -29,6 +29,14 @@ Both the pressure bridge and the optional dock notification task start silently 
 The optional [dock and battery tools](tools/pen-dock) use tablet-side Hall and transmitter readings. Apply `tools/pen-dock/qcomaudio-pen.patch` to [QcomAudio at da417b1](https://github.com/SharkyWoA/QcomAudio/tree/da417b121c3d581faacd46078cc011949765397b), build the ARM64 driver with `BM_PEN_DIAGNOSTICS=1` on all compilation units and C11 enabled on C sources, then sign and install the driver. The watcher reads new `[PEN]` lines from `%PUBLIC%\qcom_audio.log`.
 
 Run `tools\Install-PenTasks.ps1 -Dock -PenAddress <12-hex-digit-Bluetooth-address>` for a Windows notification on each confirmed attach or detach. The address enables an uncached Bluetooth battery read when the tablet has no current percentage. If that read is unavailable, the notification labels the last known percentage with its timestamp. Use `Get-PenDockState.ps1` from `%LOCALAPPDATA%\Sheng\M80pPenDock` for a one-time query. The two tasks appear in Task Scheduler as `Sheng M80p Pressure Bridge` and `Sheng M80p Pen Dock Notifications`.
+
+### Windows pen buttons
+
+On the standard M80p, hold the screenshot button to use the Windows pen barrel switch. The quick-note button sends the Windows pen shortcut for a single click, double-click or long press. Choose the corresponding actions in **Settings → Bluetooth & devices → Pen & Windows Ink**.
+
+Install `NovatekTouch` 2.3.0.12 and the signed `M80pKeys.inf` extension from `tools/pen-buttons`. Build the extension with `Build-PenKeyFilter.ps1` in an ARM64-targeting Visual Studio developer shell with the Windows SDK and WDK installed. The script produces the unsigned filter package in `out/pen-buttons`. Sign and install it with your driver signing workflow. After `tools/Build-PenTools.ps1`, run `tools/Install-PenTasks.ps1 -Buttons` to enable the silent sign-in task. Restart Windows if requested by the driver installer.
+
+The extension matches only the M80p Bluetooth keyboard collection (`Col02`). Report 2 carries `4B` for screenshot, `4E` for quick note, and `00` on release. The filter translates the two presses to F13/F14 for the device-specific bridge. The bridge forwards the barrel state using feature report 7 and sends Win+F20/F19/F18 for the three shortcut gestures.
 
 ## Contents
 
