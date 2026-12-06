@@ -13,11 +13,17 @@ $pending = $null
 $batteryProcess = $null
 $bleLevel = $null
 $clock = [Diagnostics.Stopwatch]::StartNew()
+. "$PSScriptRoot\PenPlacement.ps1"
+$placement = @{Count=0; Last=0; Start=0}
+$placementReported = $false
+$nextLevelCheck = 0L
+$placementInfo = $null
 
-function Send-PenToast($title, $detail, [switch]$Silent) {
+function Send-PenToast($title, $detail, [switch]$Silent, [switch]$LongBanner) {
     $null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime]
     $doc = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType=WindowsRuntime]::new()
     $doc.LoadXml('<toast><visual><binding template="ToastGeneric"><text></text><text></text></binding></visual></toast>')
+    if ($LongBanner) { $doc.DocumentElement.SetAttribute('duration', 'long') }
     $text = $doc.GetElementsByTagName('text')
     $text.Item(0).InnerText = $title
     $text.Item(1).InnerText = $detail
@@ -81,15 +87,18 @@ function Publish-Move($move) {
     } else { $battery = '电量暂不可用' }
     $title = if ($move.Dock -eq 'Detached') { '焦点笔已取下' } else { '焦点笔已吸附' }
     $charge = if ($move.Dock -eq 'Detached') { '' } elseif ($level -eq 100) { ' · 已充满' } elseif ($move.Powered -and $null -ne $level -and $level -lt 100) { ' · 正在充电' } else { '' }
-    if ($ReplayFile) { "$title | $battery$charge" } else { Send-PenToast $title "$battery$charge" }
+    if ($ReplayFile) { "$title | $battery$charge" } else { Send-PenToast $title "$battery$charge" -LongBanner:($move.Dock -eq 'Detached') }
 }
 
 function Read-Sample([string]$line) {
     if ($line -notmatch '^\[PEN\] valid=(\d+) iout=(\d+) vout=(\d+) soc=(\d+) hall3=(\d+) hall4=(\d+) ss=(\d+) err=(\d+)\s*$') { return }
     $valid = [int]$Matches[1]
+    $offsetPen = Test-PenOffset $valid $Matches[5] $Matches[6] $Matches[8]
+    $coilOff = ($valid -band 3) -eq 3 -and [long]$Matches[2] -eq 0 -and [long]$Matches[3] -eq 0
     $dock = if (($valid -band 24) -eq 24 -and $Matches[6] -eq '1') {
         switch ($Matches[5]) { '0' { 'Attached' } '1' { 'Detached' } }
     }
+    if ($offsetPen) { $dock = 'Offset' }
     $changed = $dock -ne $candidate
     if ($dock -and !$changed) { $script:count++ } else { $script:candidate = $dock; $script:count = 1 }
     $level = $null
@@ -102,18 +111,52 @@ function Read-Sample([string]$line) {
     if ($changed) {
         Stop-BatteryRead
         $script:bleLevel = $null
+        $script:nextLevelCheck = $clock.ElapsedMilliseconds + 4000
         if ($stable -and $dock -and $stable -ne $dock -and $null -eq $level) { Start-BatteryRead }
     }
-    if ($dock -and $count -ge 3 -and $stable -ne $dock) {
+    # Confirm a clean transition immediately if independent telemetry agrees.
+    $removed = $dock -eq 'Detached' -and ($valid -band 103) -eq 103 -and $coilOff -and $Matches[4] -eq '255' -and $Matches[7] -eq '0' -and $Matches[8] -eq '0'
+    $attached = $dock -eq 'Attached' -and $null -ne $level -and $Matches[7] -ne '0' -and ($valid -band 32) -ne 0
+    $requiredSamples = if ($removed -or $attached) { 1 } else { 2 }
+    if ($dock -and $dock -ne 'Offset' -and $count -ge $requiredSamples -and $stable -ne $dock) {
         if ($pending) { Publish-Move $pending; $script:pending = $null }
         if ($stable) { $script:pending = @{Dock=$dock; Level=$null; BleLevel=$bleLevel; CachedLevel=$lastLevel; CachedAt=$lastLevelAt; Powered=$false; Since=$clock.ElapsedMilliseconds} }
         $script:stable = $dock
+        $script:placementReported = $false
     }
     if ($pending -and $pending.Dock -eq $dock) {
         $pending.Level = $level
         $pending.Powered = $powered -ge 2
         $pending.BleLevel = $bleLevel
-        if ($level -eq 100 -or $pending.Powered -or ($dock -eq 'Detached' -and $null -ne $bleLevel)) { Publish-Move $pending; $script:pending = $null }
+        $detachReady = $dock -eq 'Detached' -and ($null -ne $bleLevel -or $null -ne $pending.CachedLevel)
+        if ($level -eq 100 -or $pending.Powered -or $detachReady) { Publish-Move $pending; $script:pending = $null }
+    }
+    $now = $clock.ElapsedMilliseconds
+    $known = $level
+    if ($null -eq $known -and $null -ne $bleLevel -and $now - $readStarted -lt 30000) { $known = $bleLevel }
+    $attachedIdle = $dock -eq 'Attached' -and $coilOff
+    if (($attachedIdle -or $offsetPen) -and $null -eq $known -and $now -ge $nextLevelCheck -and !$placementReported) {
+        $script:nextLevelCheck = $now + 15000
+        Start-BatteryRead
+    }
+    $suspect = $offsetPen -or ($attachedIdle -and $null -ne $known -and $known -lt 100)
+    $null = Test-PenPlacementDelay $placement $now $suspect
+    $script:placementInfo = if ($suspect) { @{Level=$known;Offset=$offsetPen} }
+    Publish-PlacementIfReady
+}
+
+function Publish-PlacementIfReady {
+    $now = $clock.ElapsedMilliseconds
+    # Between samples, a second corroborating reading can finish the six-second window.
+    if ($placementInfo -and !$placementReported -and $placement.Count -ge 2 -and
+        $now - $placement.Start -ge 6000 -and $now - $placement.Last -le 1500) {
+        $known = $placementInfo.Level
+        $title = '焦点笔可能未放好'
+        $battery = if ($null -ne $known) { "电量 $known%" } elseif ($null -ne $lastLevel) { "上次电量 $lastLevel%" } else { '电量暂不可用' }
+        $detail = "$battery · 请调整笔的位置，对准充电区"
+        if ($ReplayFile) { "$title | $detail" } else { Send-PenToast $title $detail -LongBanner }
+        $script:placementReported = $true
+        if ($placementInfo.Offset) { $script:stable = 'Offset' }
     }
 }
 
@@ -147,6 +190,7 @@ try {
                 for ($i = 0; $i -lt $lines.Count - 1; $i++) { Read-Sample $lines[$i] }
             }
             Receive-BatteryRead
+            Publish-PlacementIfReady
             if ($pending) {
                 if ($pending.Dock -eq $candidate) { $pending.BleLevel = $bleLevel }
                 if ($null -ne $pending.BleLevel -or $clock.ElapsedMilliseconds - $pending.Since -ge 250) { Publish-Move $pending; $pending = $null }

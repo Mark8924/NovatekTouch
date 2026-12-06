@@ -23,7 +23,7 @@ if ($Pressure) {
 if ($Dock) {
     $dir = Join-Path $env:LOCALAPPDATA 'Sheng\M80pPenDock'
     New-Item -ItemType Directory -Force $dir | Out-Null
-    Copy-Item "$out\ReadPenBattery.exe", "$PSScriptRoot\pen-dock\Watch-PenDock.ps1", "$PSScriptRoot\pen-dock\Get-PenDockState.ps1" $dir -Force
+    Copy-Item "$out\ReadPenBattery.exe", "$PSScriptRoot\pen-dock\Watch-PenDock.ps1", "$PSScriptRoot\pen-dock\Get-PenDockState.ps1", "$PSScriptRoot\pen-dock\PenPlacement.ps1" $dir -Force
     $key = 'HKCU:\Software\Classes\AppUserModelId\Sheng.M80p.PenDock'
     New-Item $key -Force | Out-Null
     New-ItemProperty $key DisplayName -Value 'Xiaomi Focus Pen' -PropertyType String -Force | Out-Null

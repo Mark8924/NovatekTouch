@@ -5,6 +5,9 @@ $path = Join-Path $env:PUBLIC 'qcom_audio.log'
 $batteryTool = Join-Path $PSScriptRoot 'ReadPenBattery.exe'
 $batteryRead = $null
 $result = [ordered]@{ Dock = 'Unknown'; Charge = 'Unknown'; BatteryPercent = $null }
+. "$PSScriptRoot\PenPlacement.ps1"
+$placement = @{Count=0; Last=0; Start=0}
+$bleLevel = $null
 $stream = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
 try {
     $stream.Position = $stream.Length
@@ -29,6 +32,14 @@ try {
             if ($dock -eq $previous) { $count++ } else { $count = 1 }
             $previous = $dock
             $valid = [int]$Matches[1]
+            if (Test-PenOffset $valid $Matches[5] $Matches[6] $Matches[8]) {
+                $result.Dock = 'Unknown'; $result.Charge = 'Unknown'; $result.BatteryPercent = $null
+                if (Test-PenPlacementDelay $placement $clock.ElapsedMilliseconds $true) {
+                    $result.Dock = 'Offset'; $result.Charge = 'CheckPlacement'
+                }
+                continue
+            }
+            $coilOff = ($valid -band 3) -eq 3 -and [long]$Matches[2] -eq 0 -and [long]$Matches[3] -eq 0
             $soc = [long]$Matches[4]
             $powerValid = ($valid -band 95) -eq 95 -and $dock -eq 'Attached' -and [long]$Matches[8] -eq 0
             if ($powerValid -and $soc -lt 100 -and [long]$Matches[2] -gt 0 -and [long]$Matches[3] -gt 0) {
@@ -37,6 +48,7 @@ try {
             $result.Dock = 'Unknown'
             $result.Charge = 'Unknown'
             $result.BatteryPercent = $null
+            if ($dock -ne 'Attached') { $placement.Count = 0; $bleLevel = $null }
             if ($dock -eq 'Unknown' -or $count -lt 3) { continue }
             $result.Dock = $dock
             if ($dock -eq 'Detached') { $result.Charge = 'NotCharging'; continue }
@@ -45,7 +57,7 @@ try {
                 if ($result.BatteryPercent -eq 100) { $result.Charge = 'Full' }
                 elseif ($poweredSamples -ge 2) { $result.Charge = 'Charging' }
             }
-            elseif (($valid -band 68) -eq 68 -and $soc -eq 255 -and [long]$Matches[8] -eq 0) {
+            else {
                 # The transmitter can stop reporting SOC while a full pen stays docked.
                 if ($PenAddress -and !$batteryRead -and (Test-Path -LiteralPath $batteryTool)) {
                     $info = [Diagnostics.ProcessStartInfo]::new($batteryTool, $PenAddress)
@@ -57,11 +69,14 @@ try {
                 if ($batteryRead -and $batteryRead.HasExited -and $batteryRead.ExitCode -eq 0) {
                     $output = $batteryRead.StandardOutput.ReadToEnd()
                     if ($output -match 'live level=(\d+)%' -and [int]$Matches[1] -le 100) {
-                        $result.BatteryPercent = [int]$Matches[1]
-                        if ($result.BatteryPercent -eq 100) { $result.Charge = 'Full' }
+                        $bleLevel = [int]$Matches[1]
                     }
                 }
+                $result.BatteryPercent = $bleLevel
+                if ($bleLevel -eq 100) { $result.Charge = 'Full' }
             }
+            $suspect = $coilOff -and $null -ne $result.BatteryPercent -and $result.BatteryPercent -lt 100
+            if (Test-PenPlacementDelay $placement $clock.ElapsedMilliseconds $suspect) { $result.Charge = 'CheckPlacement' }
         }
         if ($result.Charge -ne 'Unknown') { break }
         Start-Sleep -Milliseconds 200
