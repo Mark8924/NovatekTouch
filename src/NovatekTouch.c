@@ -31,6 +31,7 @@
 #define NVT_REPORT_ID_TOUCH     0x01U
 #define NVT_REPORT_ID_MAX_CNT   0x02U
 #define NVT_REPORT_ID_THQA      0x03U
+#define IO_KEYBOARD_INCREMENT   6
 #define NVT_MAX_REPORT_CONTACTS 10U
 
 #pragma pack(push, 1)
@@ -77,8 +78,10 @@ static const uint8_t g_NvtThqaBlob[256] = {
     0x09, 0x47, 0x81, 0x02, \
     0x75, 0x05, 0x95, 0x01, 0x81, 0x03, \
     0x09, 0x51, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x35, 0x00, 0x46, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02, \
-    0x05, 0x01, 0x09, 0x30, 0x15, 0x00, 0x26, 0x0F, 0x77, 0x35, 0x00, 0x46, 0x0F, 0x77, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02, \
-    0x09, 0x31, 0x15, 0x00, 0x26, 0x5F, 0x4F, 0x35, 0x00, 0x46, 0x5F, 0x4F, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02, \
+    0x05, 0x01, 0x55, 0x0E, 0x65, 0x11, /* Generic Desktop, UnitExp -2, SI Linear (0.1 mm) */ \
+    0x09, 0x30, 0x15, 0x00, 0x26, 0x0F, 0x77, 0x35, 0x00, 0x46, 0x4B, 0x0A, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02, /* X: 0..30479, 263.5 mm */ \
+    0x09, 0x31, 0x15, 0x00, 0x26, 0x5F, 0x4F, 0x35, 0x00, 0x46, 0xDD, 0x06, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02, /* Y: 0..20319, 175.7 mm */ \
+    0x55, 0x00, 0x65, 0x00, \
     0xC0
 
 static const uint8_t g_NvtHidReportDesc[] = {
@@ -135,10 +138,9 @@ typedef struct _NVT_DEV_EXT {
     struct geni_spi spi;
     PKINTERRUPT    irq_obj;
     KDPC           irq_dpc;
-    PIO_WORKITEM   work_item;
+    KEVENT         input_ev;
+    PVOID          input_thread;
     HID_READ_SLOT  read;
-    EX_RUNDOWN_REF work_rundown;
-    volatile LONG  work_queued;
     volatile ULONG work_pending;
     struct nvt_bus  bus;
     struct nvt_chip chip;
@@ -513,7 +515,9 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
     ULONG length = IoGetCurrentIrpStackLocation(irp)->Parameters.DeviceIoControl.OutputBufferLength;
     if (irp->UserBuffer && length >= sizeof(NVT_HID_TOUCH_REPORT)) {
         *(NVT_HID_TOUCH_REPORT *)irp->UserBuffer = rep_local;
-        hid_complete_irp(irp, STATUS_SUCCESS, sizeof(NVT_HID_TOUCH_REPORT));
+        irp->IoStatus.Status = STATUS_SUCCESS;
+        irp->IoStatus.Information = sizeof(NVT_HID_TOUCH_REPORT);
+        IoCompleteRequest(irp, IO_KEYBOARD_INCREMENT);
     } else {
         hid_complete_irp(irp, STATUS_BUFFER_TOO_SMALL, 0);
     }
@@ -538,7 +542,9 @@ static VOID NvtReleaseAllContacts(NVT_DEV_EXT *ext) {
     ULONG length = IoGetCurrentIrpStackLocation(irp)->Parameters.DeviceIoControl.OutputBufferLength;
     if (irp->UserBuffer && length >= sizeof(NVT_HID_TOUCH_REPORT)) {
         *(NVT_HID_TOUCH_REPORT *)irp->UserBuffer = rep_local;
-        hid_complete_irp(irp, STATUS_SUCCESS, sizeof(NVT_HID_TOUCH_REPORT));
+        irp->IoStatus.Status = STATUS_SUCCESS;
+        irp->IoStatus.Information = sizeof(NVT_HID_TOUCH_REPORT);
+        IoCompleteRequest(irp, IO_KEYBOARD_INCREMENT);
     } else {
         hid_complete_irp(irp, STATUS_BUFFER_TOO_SMALL, 0);
     }
@@ -667,9 +673,7 @@ static void nvt_recover_chip(NVT_DEV_EXT *ext, const char *tag) {
     ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", line);
 }
 
-static VOID NvtIrqWorkItem(PDEVICE_OBJECT Dev, PVOID Context) {
-    (void)Dev;
-    NVT_DEV_EXT *ext = (NVT_DEV_EXT *)Context;
+static VOID NvtProcessPending(NVT_DEV_EXT *ext) {
     if (__atomic_exchange_n(&ext->resume_pending, 0, __ATOMIC_ACQ_REL) != 0) {
         if (!__atomic_load_n(&ext->in_d3, __ATOMIC_ACQUIRE))
             nvt_recover_chip(ext, "NvtResume");
@@ -681,11 +685,8 @@ static VOID NvtIrqWorkItem(PDEVICE_OBJECT Dev, PVOID Context) {
     if (__atomic_exchange_n(&ext->release_pending, 0, __ATOMIC_ACQ_REL) != 0 ||
         __atomic_load_n(&ext->in_d3, __ATOMIC_ACQUIRE)) {
         NvtReleaseAllContacts(ext);
-        if (__atomic_load_n(&ext->in_d3, __ATOMIC_ACQUIRE)) {
-            __atomic_store_n(&ext->work_queued, 0, __ATOMIC_RELEASE);
-            ExReleaseRundownProtection(&ext->work_rundown);
+        if (__atomic_load_n(&ext->in_d3, __ATOMIC_ACQUIRE))
             return;
-        }
     }
     for (unsigned loops = 0; loops < 4U; ++loops) {
         if (__atomic_exchange_n(&ext->work_pending, 0, __ATOMIC_ACQ_REL) == 0 && loops > 0)
@@ -694,14 +695,23 @@ static VOID NvtIrqWorkItem(PDEVICE_OBJECT Dev, PVOID Context) {
         if (__atomic_load_n(&ext->work_pending, __ATOMIC_ACQUIRE) == 0)
             break;
     }
-    __atomic_store_n(&ext->work_queued, 0, __ATOMIC_RELEASE);
-    if (__atomic_load_n(&ext->stopping, __ATOMIC_ACQUIRE) == 0 &&
-        (__atomic_load_n(&ext->work_pending, __ATOMIC_ACQUIRE) ||
-         __atomic_load_n(&ext->release_pending, __ATOMIC_ACQUIRE) ||
-         __atomic_load_n(&ext->resume_pending, __ATOMIC_ACQUIRE) ||
-         __atomic_load_n(&ext->wd_pending, __ATOMIC_ACQUIRE)))
-        KeInsertQueueDpc(&ext->irq_dpc, NULL, NULL);
-    ExReleaseRundownProtection(&ext->work_rundown);
+}
+
+static VOID NTAPI NvtInputThread(PVOID Context) {
+    NVT_DEV_EXT *ext = (NVT_DEV_EXT *)Context;
+    while (__atomic_load_n(&ext->stopping, __ATOMIC_ACQUIRE) == 0) {
+        (void)KeWaitForSingleObject(&ext->input_ev, Executive, KernelMode, FALSE, NULL);
+        if (__atomic_load_n(&ext->stopping, __ATOMIC_ACQUIRE) != 0)
+            break;
+        while (__atomic_load_n(&ext->stopping, __ATOMIC_ACQUIRE) == 0 &&
+               (__atomic_load_n(&ext->work_pending, __ATOMIC_ACQUIRE) ||
+                __atomic_load_n(&ext->release_pending, __ATOMIC_ACQUIRE) ||
+                __atomic_load_n(&ext->resume_pending, __ATOMIC_ACQUIRE) ||
+                __atomic_load_n(&ext->wd_pending, __ATOMIC_ACQUIRE))) {
+            NvtProcessPending(ext);
+        }
+    }
+    PsTerminateSystemThread(STATUS_SUCCESS);
 }
 
 static VOID NTAPI NvtWatchdogThread(PVOID Context) {
@@ -745,12 +755,8 @@ static VOID NvtIrqDpc(PKDPC Dpc, PVOID DeferredContext, PVOID Arg1, PVOID Arg2) 
     (void)Dpc; (void)Arg1; (void)Arg2;
     PDEVICE_OBJECT dev = (PDEVICE_OBJECT)DeferredContext;
     NVT_DEV_EXT *ext = get_ext(dev);
-    if (!ExAcquireRundownProtection(&ext->work_rundown))
-        return;
-    if (__atomic_exchange_n(&ext->work_queued, 1, __ATOMIC_ACQ_REL) == 0)
-        IoQueueWorkItem(ext->work_item, NvtIrqWorkItem, CriticalWorkQueue, ext);
-    else
-        ExReleaseRundownProtection(&ext->work_rundown);
+    if (__atomic_load_n(&ext->stopping, __ATOMIC_ACQUIRE) == 0)
+        KeSetEvent(&ext->input_ev, IO_KEYBOARD_INCREMENT, FALSE);
 }
 
 static BOOLEAN NvtIsr(PKINTERRUPT Interrupt, PVOID ServiceContext) {
@@ -870,13 +876,19 @@ static NTSTATUS NvtStart(PDEVICE_OBJECT Dev, PDEVICE_OBJECT Pdo, NVT_DEV_EXT *ex
         ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtStart: FAIL load_firmware\r\n");
         return status;
     }
-    ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtStart v2.2.2.0: OK fw_loaded+scanning+isr_stray_defend+gic240_stuck_selfheal\r\n");
+    ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtStart v2.3.0.0: OK dedicated-input-thread + floor10 + per-axis-1Euro-rev-reset + WHLK-mm\r\n");
 
-    ExInitializeRundownProtection(&ext->work_rundown);
     KeInitializeDpc(&ext->irq_dpc, NvtIrqDpc, Dev);
-    ext->work_item = IoAllocateWorkItem(Dev);
-    if (!ext->work_item)
-        return STATUS_INSUFFICIENT_RESOURCES;
+    KeInitializeEvent(&ext->input_ev, SynchronizationEvent, FALSE);
+    __atomic_store_n(&ext->stopping, 0, __ATOMIC_RELEASE);
+    {
+        HANDLE ith = NULL;
+        NTSTATUS ist = PsCreateSystemThread(&ith, 0x001FFFFFUL, NULL, NULL, NULL, NvtInputThread, ext);
+        if (!NT_SUCCESS(ist) || !ith)
+            return STATUS_INSUFFICIENT_RESOURCES;
+        (void)ObReferenceObjectByHandle(ith, 0x001FFFFFUL, NULL, KernelMode, &ext->input_thread, NULL);
+        ZwClose(ith);
+    }
 
     IO_CONNECT_INTERRUPT_PARAMETERS connection = {0};
     connection.Version = CONNECT_LINE_BASED;
@@ -930,13 +942,13 @@ static VOID NvtStop(NVT_DEV_EXT *ext) {
         IoDisconnectInterruptEx(&connection);
         ext->irq_obj = NULL;
     }
-    if (ext->work_item) {
-        /* Wait for rundown BEFORE flushing DPCs & freeing work_item (eliminates UAF race) */
-        ExWaitForRundownProtectionRelease(&ext->work_rundown);
-        KeRemoveQueueDpc(&ext->irq_dpc);
-        KeFlushQueuedDpcs();
-        IoFreeWorkItem(ext->work_item);
-        ext->work_item = NULL;
+    KeRemoveQueueDpc(&ext->irq_dpc);
+    KeFlushQueuedDpcs();
+    if (ext->input_thread) {
+        KeSetEvent(&ext->input_ev, 0, FALSE);
+        (void)KeWaitForSingleObject(ext->input_thread, Executive, KernelMode, FALSE, NULL);
+        ObDereferenceObject(ext->input_thread);
+        ext->input_thread = NULL;
     }
     if (ext->core) { ExFreePoolWithTag(ext->core, 0x54564E57U); ext->core = NULL; }
     if (ext->scratch_buf) { ExFreePoolWithTag(ext->scratch_buf, 0x53564E57U); ext->scratch_buf = NULL; }
