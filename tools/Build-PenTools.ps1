@@ -7,3 +7,5 @@ $meta = "$env:windir\System32\WinMetadata"
 if ($LASTEXITCODE) { throw 'Pressure bridge build failed' }
 & "$fw\csc.exe" /nologo "/out:$out\FindFocusPen.exe" "/r:$fw\System.Runtime.dll" "/r:$fw\System.Runtime.InteropServices.WindowsRuntime.dll" "/r:$fw\System.Runtime.WindowsRuntime.dll" "/r:$meta\Windows.Foundation.winmd" "/r:$meta\Windows.Devices.winmd" "$PSScriptRoot\FindFocusPen.cs"
 if ($LASTEXITCODE) { throw 'BLE pairing helper build failed' }
+& "$fw\csc.exe" /nologo "/out:$out\ReadPenBattery.exe" "/r:$fw\System.Runtime.dll" "/r:$fw\System.Runtime.InteropServices.WindowsRuntime.dll" "/r:$fw\System.Runtime.WindowsRuntime.dll" "/r:$meta\Windows.Foundation.winmd" "/r:$meta\Windows.Devices.winmd" "/r:$meta\Windows.Storage.winmd" "$PSScriptRoot\pen-dock\ReadPenBattery.cs"
+if ($LASTEXITCODE) { throw 'Pen battery helper build failed' }

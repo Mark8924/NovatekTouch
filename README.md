@@ -20,6 +20,14 @@ Pair the pen in Windows. If discovery is intermittent, run `out\FindFocusPen.exe
 
 Hardware testing covered the standard M80p on `sheng` at 120 Hz, finger touch, hover, strokes with distinct lift-off, and variable Windows pen pressure. Sleep/resume, reconnect behavior and other pen models need further testing.
 
+### Pressure at sign-in and pen battery notifications
+
+In Windows PowerShell, run `tools\Build-PenTools.ps1` and `tools\Install-PenTasks.ps1 -Pressure` to start the pressure bridge at sign-in. The task waits for the pen and retries after the bridge exits.
+
+The optional [dock and battery tools](tools/pen-dock) use tablet-side Hall and transmitter readings. Apply `tools/pen-dock/qcomaudio-pen.patch` to [QcomAudio at da417b1](https://github.com/SharkyWoA/QcomAudio/tree/da417b121c3d581faacd46078cc011949765397b), build the ARM64 driver with `BM_PEN_DIAGNOSTICS=1` on all compilation units and C11 enabled on C sources, then sign and install the driver. The watcher reads new `[PEN]` lines from `%PUBLIC%\qcom_audio.log`.
+
+Run `tools\Install-PenTasks.ps1 -Dock -PenAddress <12-hex-digit-Bluetooth-address>` for a Windows notification on each confirmed attach or detach. The address enables an uncached Bluetooth battery read when the tablet has no current percentage. If that read is unavailable, the notification labels the last known percentage with its timestamp. Use `Get-PenDockState.ps1` from `%LOCALAPPDATA%\Sheng\M80pPenDock` for a one-time query. The two tasks appear in Task Scheduler as `Sheng M80p Pressure Bridge` and `Sheng M80p Pen Dock Notifications`.
+
 ## Contents
 
 - **NT36532E Multi-Touch & Stylus Stack** (`src/NovatekTouch.c`, `src/NvtTouchCore.c`, `src/NvtProtocol.c`, `src/GeniSpi.c`, `src/SmmuBypass.h`, `src/TouchBoard.h`):

@@ -1,0 +1,35 @@
+param([switch]$Pressure, [switch]$Dock, [ValidatePattern('^[0-9A-Fa-f]{12}$')][string]$PenAddress)
+$ErrorActionPreference = 'Stop'
+if (!$Pressure -and !$Dock) { throw 'Specify -Pressure and/or -Dock' }
+$out = Join-Path (Split-Path $PSScriptRoot) 'out'
+$user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([timespan]::Zero) -MultipleInstances IgnoreNew -RestartInterval (New-TimeSpan -Minutes 1) -RestartCount 5
+function Install-Task($name, $scriptPath, $options) {
+    $action = New-ScheduledTaskAction -Execute "$PSHOME\powershell.exe" -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File `"$scriptPath`" $options"
+    Register-ScheduledTask -TaskName $name -Trigger $trigger -Action $action -Principal $principal -Settings $settings -Force | Out-Null
+    Start-ScheduledTask -TaskName $name
+}
+if ($Pressure) {
+    $dir = Join-Path $env:LOCALAPPDATA 'Sheng\M80pPressure'
+    New-Item -ItemType Directory -Force "$dir\tools", "$dir\out" | Out-Null
+    $binary = "$out\M80pPressureBridge.exe"
+    $target = "$dir\out\M80pPressureBridge.exe"
+    if (!(Test-Path $target) -or (Get-FileHash $target).Hash -ne (Get-FileHash $binary).Hash) { Copy-Item $binary $target -Force }
+    Copy-Item "$PSScriptRoot\Start-PenBridge.ps1" "$dir\tools" -Force
+    Install-Task 'Sheng M80p Pressure Bridge' "$dir\tools\Start-PenBridge.ps1" '-Watch'
+}
+if ($Dock) {
+    $dir = Join-Path $env:LOCALAPPDATA 'Sheng\M80pPenDock'
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    Copy-Item "$out\ReadPenBattery.exe", "$PSScriptRoot\pen-dock\Watch-PenDock.ps1", "$PSScriptRoot\pen-dock\Get-PenDockState.ps1" $dir -Force
+    $key = 'HKCU:\Software\Classes\AppUserModelId\Sheng.M80p.PenDock'
+    New-Item $key -Force | Out-Null
+    New-ItemProperty $key DisplayName -Value 'Xiaomi Focus Pen' -PropertyType String -Force | Out-Null
+    New-ItemProperty $key ShowInSettings -Value 1 -PropertyType DWord -Force | Out-Null
+    $name = 'Sheng M80p Pen Dock Notifications'
+    if ((Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue).State -eq 'Running') { Stop-ScheduledTask -TaskName $name }
+    $options = if ($PenAddress) { "-PenAddress $PenAddress" } else { '' }
+    Install-Task $name "$dir\Watch-PenDock.ps1" $options
+}

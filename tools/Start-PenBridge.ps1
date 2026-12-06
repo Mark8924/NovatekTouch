@@ -1,4 +1,4 @@
-param([switch]$ListOnly)
+param([switch]$ListOnly, [switch]$Watch)
 $ErrorActionPreference = 'Stop'
 function Find-HidPath([string]$pattern) {
     $devices = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like $pattern })
@@ -8,8 +8,22 @@ function Find-HidPath([string]$pattern) {
     if (!$path.Success) { throw "No HID interface found for $pattern" }
     $path.Value
 }
-$source = Find-HidPath 'HID\*DEV_VID&010022_PID&4D80*COL03\*'
-$sink = Find-HidPath 'HID\NVTK3653&COL03\*'
-if ($ListOnly) { $source; $sink; return }
-& (Join-Path (Split-Path $PSScriptRoot) 'out\M80pPressureBridge.exe') $source $sink
-exit $LASTEXITCODE
+$exe = Join-Path (Split-Path $PSScriptRoot) 'out\M80pPressureBridge.exe'
+do {
+    try {
+        if ($Watch) {
+            # A bridge started manually can keep serving the current session.
+            $existing = Get-Process M80pPressureBridge -ErrorAction SilentlyContinue |
+                Where-Object SessionId -eq (Get-Process -Id $PID).SessionId
+            if ($existing) { $existing | Wait-Process -ErrorAction SilentlyContinue; continue }
+        }
+        $source = Find-HidPath 'HID\*DEV_VID&010022_PID&4D80*COL03\*'
+        $sink = Find-HidPath 'HID\NVTK3653&COL03\*'
+        if ($ListOnly) { $source; $sink; return }
+        & $exe $source $sink
+        if (!$Watch) { exit $LASTEXITCODE }
+    } catch {
+        if (!$Watch) { throw }
+    }
+    Start-Sleep -Seconds 5
+} while ($Watch)
