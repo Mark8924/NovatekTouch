@@ -7,7 +7,10 @@ $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([timespan]::Zero) -MultipleInstances IgnoreNew -RestartInterval (New-TimeSpan -Minutes 1) -RestartCount 5
 function Install-Task($name, $scriptPath, $options) {
-    $action = New-ScheduledTaskAction -Execute "$PSHOME\powershell.exe" -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File `"$scriptPath`" $options"
+    $launcher = Join-Path (Split-Path $scriptPath) 'Run-PenTask.vbs'
+    Copy-Item "$PSScriptRoot\Run-PenTask.vbs" $launcher -Force
+    $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\wscript.exe" -Argument "//B //Nologo `"$launcher`" `"$scriptPath`" $options"
+    if ((Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue).State -eq 'Running') { Stop-ScheduledTask -TaskName $name }
     Register-ScheduledTask -TaskName $name -Trigger $trigger -Action $action -Principal $principal -Settings $settings -Force | Out-Null
     Start-ScheduledTask -TaskName $name
 }
@@ -29,7 +32,6 @@ if ($Dock) {
     New-ItemProperty $key DisplayName -Value 'Xiaomi Focus Pen' -PropertyType String -Force | Out-Null
     New-ItemProperty $key ShowInSettings -Value 1 -PropertyType DWord -Force | Out-Null
     $name = 'Sheng M80p Pen Dock Notifications'
-    if ((Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue).State -eq 'Running') { Stop-ScheduledTask -TaskName $name }
     $options = if ($PenAddress) { "-PenAddress $PenAddress" } else { '' }
     Install-Task $name "$dir\Watch-PenDock.ps1" $options
 }

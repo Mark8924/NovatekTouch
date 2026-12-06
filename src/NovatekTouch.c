@@ -175,6 +175,9 @@ typedef struct _NVT_DEV_EXT {
     int            pen_hover_seen;
     unsigned       finger_frames_after_pen;
     uint16_t       pen_x, pen_y;
+    uint16_t       down_x, down_y;
+    uint64_t       down_time;
+    int            tip_state; /* 0 up, 1 pending tap/hold, 2 moving */
     int            prev_count;
     NVT_HID_CONTACT prev_contacts[NVT_MAX_REPORT_CONTACTS];
     volatile LONG  in_d3;
@@ -404,19 +407,40 @@ static enum hover_result NvtReportHover(NVT_DEV_EXT *ext, int active, uint16_t x
     if (!irp) return HOVER_NO_READ;
     uint64_t sample = __atomic_load_n(&ext->pressure_sample, __ATOMIC_ACQUIRE);
     uint16_t pressure = 0;
+    uint64_t sample_time = 0, ticks_per_second = 0;
     if (active && sample) {
         LARGE_INTEGER frequency;
         uint64_t now = (uint64_t)KeQueryPerformanceCounter(&frequency).QuadPart;
+        sample_time = now;
+        ticks_per_second = (uint64_t)frequency.QuadPart;
         /* Store the low 48 counter bits; unsigned modular age handles wrap. */
         uint64_t age = (now - (sample >> 16)) & 0xffffffffffffULL;
         if (age < (uint64_t)frequency.QuadPart / 5U) pressure = (uint16_t)sample;
     }
-    uint8_t report[] = {4, active ? (pressure ? 3 : 2) : 0, (uint8_t)x, (uint8_t)(x >> 8), (uint8_t)y, (uint8_t)(y >> 8), (uint8_t)pressure, (uint8_t)(pressure >> 8)};
     ULONG len = IoGetCurrentIrpStackLocation(irp)->Parameters.DeviceIoControl.OutputBufferLength;
-    if (!irp->UserBuffer || len < sizeof(report)) {
+    if (!irp->UserBuffer || len < 8U) {
         hid_complete_irp(irp, STATUS_BUFFER_TOO_SMALL, 0);
         return HOVER_SHORT_READ;
     }
+    if (pressure && !ext->tip_state) {
+        ext->tip_state = 1;
+        ext->down_x = x;
+        ext->down_y = y;
+        ext->down_time = sample_time;
+    }
+    uint16_t out_x = x, out_y = y;
+    if (ext->tip_state == 1) {
+        int dx = (int)x - ext->down_x, dy = (int)y - ext->down_y;
+        /* Keep a resting tip stable. A stroke started promptly gets a smaller
+         * breakout distance. After breakout all samples pass through. */
+        int radius = sample_time - ext->down_time < ticks_per_second / 10U ? 96 : 192;
+        if (!pressure || (dx >= -radius && dx <= radius && dy >= -radius && dy <= radius)) {
+            out_x = ext->down_x;
+            out_y = ext->down_y;
+        } else { ext->tip_state = 2; }
+    }
+    if (!pressure) ext->tip_state = 0;
+    uint8_t report[] = {4, active ? (pressure ? 3 : 2) : 0, (uint8_t)out_x, (uint8_t)(out_x >> 8), (uint8_t)out_y, (uint8_t)(out_y >> 8), (uint8_t)pressure, (uint8_t)(pressure >> 8)};
     for (size_t i = 0; i < sizeof(report); ++i) ((uint8_t *)irp->UserBuffer)[i] = report[i];
     ext->pen_in_range = active;
     ext->pen_x = x;
@@ -1014,7 +1038,7 @@ static NTSTATUS NvtStart(PDEVICE_OBJECT Dev, PDEVICE_OBJECT Pdo, NVT_DEV_EXT *ex
         ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtStart: FAIL load_firmware\r\n");
         return status;
     }
-    ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtStart v2.3.0.10: OK\r\n");
+    ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtStart v2.3.0.11: OK\r\n");
     NvtLogPenMode(&ext->chip);
 
     KeInitializeDpc(&ext->irq_dpc, NvtIrqDpc, Dev);

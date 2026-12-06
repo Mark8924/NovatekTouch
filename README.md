@@ -3,7 +3,7 @@
 > [!CAUTION]
 > **分发声明：请勿将本项目及其发布文件发布或转载至酷安，严禁使用任何中国的网盘进行分发。**
 
-Novatek NT36532E GENI SPI touchscreen, THP, and Xiaomi Pen stylus driver (`NovatekTouch.inf`, v2.3.0.10) for Windows 11 ARM64 on Xiaomi Pad 6S Pro (`sheng`).
+Novatek NT36532E GENI SPI touchscreen, THP, and Xiaomi Pen stylus driver (`NovatekTouch.inf`, v2.3.0.11) for Windows 11 ARM64 on Xiaomi Pad 6S Pro (`sheng`).
 
 ## Xiaomi Focus Pen (M80p)
 
@@ -18,11 +18,13 @@ Build from this repository on Windows ARM64 with Zig 0.15.2 and a checkout of [S
 
 Pair the pen in Windows. If discovery is intermittent, run `out\FindFocusPen.exe`, briefly dock and undock the pen, then run `out\FindFocusPen.exe --connect <address-from-scan>` and undock again. The helper waits for a connectable advertisement and requests pairing. With the driver installed, run `tools\Start-PenBridge.ps1` in a PowerShell console. Use `-ListOnly` to check the two local interfaces without starting a second bridge.
 
-Hardware testing covered the standard M80p on `sheng` at 120 Hz, finger touch, hover, strokes with distinct lift-off, and variable Windows pen pressure. Sleep/resume, reconnect behavior and other pen models need further testing.
+Hardware testing covered the standard M80p on `sheng` at 120 Hz, finger touch, hover, strokes with distinct lift-off, variable Windows pen pressure, and press-and-hold to right-click. Sleep/resume, reconnect behavior and other pen models need further testing.
 
 ### Pressure at sign-in and pen battery notifications
 
 In Windows PowerShell, run `tools\Build-PenTools.ps1` and `tools\Install-PenTasks.ps1 -Pressure` to start the pressure bridge at sign-in. The task waits for the pen and retries after the bridge exits.
+
+Both the pressure bridge and the optional dock notification task start silently at sign-in.
 
 The optional [dock and battery tools](tools/pen-dock) use tablet-side Hall and transmitter readings. Apply `tools/pen-dock/qcomaudio-pen.patch` to [QcomAudio at da417b1](https://github.com/SharkyWoA/QcomAudio/tree/da417b121c3d581faacd46078cc011949765397b), build the ARM64 driver with `BM_PEN_DIAGNOSTICS=1` on all compilation units and C11 enabled on C sources, then sign and install the driver. The watcher reads new `[PEN]` lines from `%PUBLIC%\qcom_audio.log`.
 
