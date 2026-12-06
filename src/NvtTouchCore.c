@@ -72,13 +72,43 @@ static int64_t filter_alpha(int64_t cutoff_mhz) {
 // reliable, and the last frames before a lift otherwise give the lift-off a velocity it did not have.
 static void follow(struct nvt_slot *slot, int x, int y, int weak) {
     if (weak) return;
-    const int64_t sx=((int64_t)x*16LL-slot->fx)*NVT_FRAME_HZ/16LL,sy=((int64_t)y*16LL-slot->fy)*NVT_FRAME_HZ/16LL;
-    const int64_t speed_alpha=filter_alpha(NVT_SPEED_CUTOFF_MHZ);
-    slot->vx+=(sx-slot->vx)*speed_alpha/65536LL;slot->vy+=(sy-slot->vy)*speed_alpha/65536LL;
-    const int64_t speed=(slot->vx<0?-slot->vx:slot->vx)+(slot->vy<0?-slot->vy:slot->vy);
-    const int64_t alpha=filter_alpha(NVT_MIN_CUTOFF_MHZ+speed*NVT_CUTOFF_PER_SPEED/2LL);
-    slot->fx+=((int64_t)x*16LL-slot->fx)*alpha/65536LL;slot->fy+=((int64_t)y*16LL-slot->fy)*alpha/65536LL;
-    slot->rx=(int)((slot->fx+8LL)/16LL);slot->ry=(int)((slot->fy+8LL)/16LL);
+    /* True raw-derivative per-axis 1-Euro filter with direction-reversal reset:
+     * 1) Uses raw step (slot->dx/dy) instead of (x - fx) to eliminate feedback oscillation.
+     * 2) Per-axis adaptive cutoff prevents fast motion on one axis from disabling noise
+     *    filtering on the orthogonal axis (eliminates X wobble during vertical drags).
+     * 3) On genuine direction reversal (|dx| >= 15 = 1.5 px opposite to vx), immediately flips
+     *    vx to raw_sx (preventing signed-vx zero-crossing freeze -> alpha collapse -> snap)
+     *    and skips pulling fx in the old direction while raw x crosses fx. */
+    const int64_t raw_sx = (int64_t)slot->dx * (int64_t)NVT_FRAME_HZ;
+    const int64_t raw_sy = (int64_t)slot->dy * (int64_t)NVT_FRAME_HZ;
+    const int64_t speed_alpha = filter_alpha(NVT_SPEED_CUTOFF_MHZ);
+    const int64_t tx = (int64_t)x * 16LL;
+    const int64_t ty = (int64_t)y * 16LL;
+
+    if ((slot->dx >= 15 && slot->vx < 0) || (slot->dx <= -15 && slot->vx > 0)) {
+        slot->vx = raw_sx;
+    } else {
+        slot->vx += (raw_sx - slot->vx) * speed_alpha / 65536LL;
+    }
+
+    if ((slot->dy >= 15 && slot->vy < 0) || (slot->dy <= -15 && slot->vy > 0)) {
+        slot->vy = raw_sy;
+    } else {
+        slot->vy += (raw_sy - slot->vy) * speed_alpha / 65536LL;
+    }
+
+    const int64_t ax_spd = (slot->vx < 0 ? -slot->vx : slot->vx);
+    const int64_t ay_spd = (slot->vy < 0 ? -slot->vy : slot->vy);
+    const int64_t alpha_x = filter_alpha(NVT_MIN_CUTOFF_MHZ + ax_spd * NVT_CUTOFF_PER_SPEED / 2LL);
+    const int64_t alpha_y = filter_alpha(NVT_MIN_CUTOFF_MHZ + ay_spd * NVT_CUTOFF_PER_SPEED / 2LL);
+    if (!((slot->dx >= 15 && tx < slot->fx) || (slot->dx <= -15 && tx > slot->fx))) {
+        slot->fx += (tx - slot->fx) * alpha_x / 65536LL;
+    }
+    if (!((slot->dy >= 15 && ty < slot->fy) || (slot->dy <= -15 && ty > slot->fy))) {
+        slot->fy += (ty - slot->fy) * alpha_y / 65536LL;
+    }
+    slot->rx = (int)((slot->fx + 8LL) / 16LL);
+    slot->ry = (int)((slot->fy + 8LL) / 16LL);
 }
 
 // The reason a tracked finger at (x, y) matched none of this frame's blobs, judged by the nearest blob of any kind.

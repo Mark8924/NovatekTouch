@@ -18,12 +18,13 @@
 // int-271: resting fingers wandered 5 px per frame (24 px at most). int-273: a lock that held a slow finger until it was 20 px away
 // reported every slow movement as rests and 20 px jumps (330 unlocks for 171 strokes), and swipes that paused rarely opened the switcher.
 #define NVT_FRAME_HZ 120
-#define NVT_MIN_CUTOFF_MHZ 1000
-#define NVT_CUTOFF_PER_SPEED 3   // mHz per (unit/s), halved: 1.5
-#define NVT_SPEED_CUTOFF_MHZ 1000
-// The centroid weighs a node by how far it is above this share of its blob's peak (percent), so the fringe nodes that come and go with
-// noise do not pull the position around.
-#define NVT_CENTROID_FLOOR 30
+#define NVT_MIN_CUTOFF_MHZ 1200
+#define NVT_CUTOFF_PER_SPEED 4   // mHz per (unit/s), halved per-axis: 2.0
+#define NVT_SPEED_CUTOFF_MHZ 4000
+// Lower proportional centroid floor (10%) with a fixed noise floor (NVT_COORDINATE_REDUCE=60)
+// keeps 3x3 neighbor nodes smoothly weighted across row/column boundaries so peak oscillation
+// no longer induces +/-40% speed pulsing or row-coupled X wobble during vertical drags.
+#define NVT_CENTROID_FLOOR 10
 // Merge nearby maxima of a finger, preserving separate peaks assigned to established fingers.
 #define NVT_MERGE_SPAN 2
 // Grace for partial dropouts (8.3 ms per scan at 120 Hz). A quiet scan releases immediately.
@@ -38,7 +39,7 @@
 #define NVT_PEAK_THRESHOLD 220
 #define NVT_DOWN_THRESHOLD 300
 #define NVT_UP_THRESHOLD 220
-#define NVT_COORDINATE_REDUCE 25
+#define NVT_COORDINATE_REDUCE 60
 #define NVT_PALM_MIN_NODES 60
 // The reference follows the slow drift of the panel: in a frame without a node at the peak threshold every node moves
 // 1/NVT_REFERENCE_RATE of the way to its value (nodes near a finger are left alone: absorbing its fringe would shift its centroid).
