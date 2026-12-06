@@ -3,7 +3,22 @@
 > [!CAUTION]
 > **分发声明：请勿将本项目及其发布文件发布或转载至酷安，严禁使用任何中国的网盘进行分发。**
 
-Novatek NT36532E GENI SPI touchscreen, THP, and Xiaomi Pen stylus KMDF/HID driver (`NovatekTouch.inf`, v2.2.2.0) for Windows 11 ARM64 on Xiaomi Pad 6S Pro (`sheng`).
+Novatek NT36532E GENI SPI touchscreen, THP, and Xiaomi Pen stylus driver (`NovatekTouch.inf`, v2.3.0.10) for Windows 11 ARM64 on Xiaomi Pad 6S Pro (`sheng`).
+
+## Xiaomi Focus Pen (M80p)
+
+The touchscreen supplies pen coordinates. A paired standard Focus Pen supplies pressure over Bluetooth LE HID report 5. The user-mode bridge forwards pressure to the touchscreen's vendor HID collection using feature report 6. The driver combines the two inputs into Windows pen report 4. Keep the bridge running during the session for ink and pressure. Restart it after reinstalling the driver or reconnecting a pen if input stops.
+
+Build from this repository on Windows ARM64 with Zig 0.15.2 and a checkout of [SM8550Kit](https://github.com/SharkyWoA/SM8550Kit). The build runs the synthetic decoder tests and produces `out/NovatekTouch.sys`. Package it with `NovatekTouch.inf` and a signed `NovatekTouch.cat` using your driver signing workflow.
+
+```powershell
+.\tools\Build-M80p.ps1 -Zig <path-to-zig.exe> -KitPath <path-to-SM8550Kit>
+.\tools\Build-PenTools.ps1
+```
+
+Pair the pen in Windows. If discovery is intermittent, run `out\FindFocusPen.exe`, briefly dock and undock the pen, then run `out\FindFocusPen.exe --connect <address-from-scan>` and undock again. The helper waits for a connectable advertisement and requests pairing. With the driver installed, run `tools\Start-PenBridge.ps1` in a PowerShell console. Use `-ListOnly` to check the two local interfaces without starting a second bridge.
+
+Hardware testing covered the standard M80p on `sheng` at 120 Hz, finger touch, hover, strokes with distinct lift-off, and variable Windows pen pressure. Sleep/resume, reconnect behavior and other pen models need further testing.
 
 ## Contents
 
