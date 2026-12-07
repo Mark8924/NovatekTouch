@@ -87,7 +87,6 @@ class FindFocusPen {
                 var hid = await Complete(pen.GetGattServicesForUuidAsync(new Guid("00001812-0000-1000-8000-00805f9b34fb"), BluetoothCacheMode.Uncached));
                 Console.WriteLine("HID query={0} count={1} link={2}", hid.Status, hid.Services.Count, pen.ConnectionStatus);
                 try {
-                    if (pen.ConnectionStatus != BluetoothConnectionStatus.Connected) return 5;
                     Console.WriteLine("Paired={0} canPair={1}", pairing.IsPaired, pairing.CanPair);
                     if (!pairing.IsPaired && pairing.CanPair) {
                         if (fromDock && MessageBox.Show(string.Format("要配对附近的 Xiaomi Focus Pen（{0:X12}）吗？", address),
@@ -102,6 +101,7 @@ class FindFocusPen {
                         Console.WriteLine("Pairing result=" + result.Status);
                         if (result.Status != DevicePairingResultStatus.Paired && result.Status != DevicePairingResultStatus.AlreadyPaired) return 6;
                     } else if (!pairing.IsPaired) return 6;
+                    else if (pen.ConnectionStatus != BluetoothConnectionStatus.Connected) return 5;
                 } finally {
                     foreach (var service in hid.Services) service.Dispose();
                 }

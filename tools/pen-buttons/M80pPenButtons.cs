@@ -18,7 +18,7 @@ class M80pPenButtons : NativeWindow {
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr sec, uint open, uint flags, IntPtr tmpl);
     [DllImport("hid.dll", SetLastError=true)] static extern bool HidD_SetFeature(SafeFileHandle handle, byte[] data, int size);
     readonly SafeFileHandle sink;
-    readonly string source;
+    readonly string sourceCollection;
     readonly Timer timer = new Timer { Interval=50 };
     readonly Stopwatch clock = Stopwatch.StartNew();
     const int BarrelKey = 0x7c, ShortcutKey = 0x7d; // F13/F14 from the M80p collection filter
@@ -27,11 +27,24 @@ class M80pPenButtons : NativeWindow {
     IntPtr currentDevice;
 
     M80pPenButtons(string keyboard, SafeFileHandle destination) {
-        source=keyboard; sink=destination;
+        sourceCollection=KeyboardCollection(bootstrapPath: keyboard); sink=destination;
+        if (sourceCollection == null) throw new ArgumentException("Invalid M80p keyboard interface path");
         CreateHandle(new CreateParams { Caption="M80p pen buttons" });
         var devices=new Device[] { new Device { page=1, usage=6, flags=0x2100, target=Handle } };
         if (!RegisterRawInputDevices(devices,1,(uint)Marshal.SizeOf(typeof(Device)))) throw new Win32Exception();
         timer.Tick+=(s,e)=>Tick(); timer.Start();
+    }
+    // The HID collection includes the BLE address. Windows can replace the
+    // PnP instance segment after unpairing, even for the same physical pen.
+    static string KeyboardCollection(string bootstrapPath) {
+        const string prefix = @"\\?\HID#";
+        const string keyboardGuid = "#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}";
+        if (!bootstrapPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+            !bootstrapPath.EndsWith(keyboardGuid, StringComparison.OrdinalIgnoreCase)) return null;
+        int end = bootstrapPath.IndexOf('#', prefix.Length);
+        if (end < 0 || end >= bootstrapPath.Length - keyboardGuid.Length - 1) return null;
+        string collection = bootstrapPath.Substring(prefix.Length, end - prefix.Length);
+        return collection.EndsWith("&Col02", StringComparison.OrdinalIgnoreCase) ? collection : null;
     }
     void SendBarrel(bool down) {
         var feature=new byte[] {7,(byte)(down ? 1 : 0),0};
@@ -80,7 +93,8 @@ class M80pPenButtons : NativeWindow {
             int key=Marshal.ReadInt16(p,(int)header+6);
             if (key!=BarrelKey && key!=ShortcutKey) return;
             uint chars=1024; var path=new StringBuilder((int)chars);
-            if (GetRawInputDeviceInfo(h.device,0x20000007,path,ref chars)==uint.MaxValue || !String.Equals(path.ToString(),source,StringComparison.OrdinalIgnoreCase)) return;
+            if (GetRawInputDeviceInfo(h.device,0x20000007,path,ref chars)==uint.MaxValue ||
+                !String.Equals(KeyboardCollection(path.ToString()),sourceCollection,StringComparison.OrdinalIgnoreCase)) return;
             currentDevice=h.device;
             bool down=(Marshal.ReadInt16(p,(int)header+2)&1)==0;
             Console.WriteLine("{0:HH:mm:ss.fff} {1} {2}", DateTime.Now, key==BarrelKey?"barrel":"shortcut", down?"down":"up");

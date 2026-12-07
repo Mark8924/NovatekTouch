@@ -31,13 +31,23 @@ if ($Pressure) {
 }
 if ($Dock) {
     $dir = Join-Path $env:LOCALAPPDATA 'Sheng\M80pPenDock'
+    $name = 'Sheng M80p Pen Dock Notifications'
+    $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+    if ($task.State -eq 'Running') { $task | Stop-ScheduledTask }
+    # Stopping wscript can leave its PowerShell child holding the watcher mutex.
+    $fileArgument = '(?i)\s-File\s+"' + [regex]::Escape("$dir\Watch-PenDock.ps1") + '"(?:\s|$)'
+    $session = (Get-Process -Id $PID).SessionId
+    Get-CimInstance Win32_Process -Filter "Name='powershell.exe' AND SessionId=$session" |
+        Where-Object { $_.CommandLine -match $fileArgument } | ForEach-Object {
+            $worker = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
+            if ($worker) { $worker.Kill(); $worker.WaitForExit() }
+        }
     New-Item -ItemType Directory -Force $dir | Out-Null
     Copy-Item "$out\ReadPenBattery.exe", "$out\FindFocusPen.exe", "$PSScriptRoot\pen-dock\Watch-PenDock.ps1", "$PSScriptRoot\pen-dock\Get-PenDockState.ps1", "$PSScriptRoot\pen-dock\PenPlacement.ps1" $dir -Force
     $key = 'HKCU:\Software\Classes\AppUserModelId\Sheng.M80p.PenDock'
     New-Item $key -Force | Out-Null
     New-ItemProperty $key DisplayName -Value 'Xiaomi Focus Pen' -PropertyType String -Force | Out-Null
     New-ItemProperty $key ShowInSettings -Value 1 -PropertyType DWord -Force | Out-Null
-    $name = 'Sheng M80p Pen Dock Notifications'
     $options = if ($PenAddress) { "-PenAddress $PenAddress" } else { '' }
     Install-Task $name "$dir\Watch-PenDock.ps1" $options
 }

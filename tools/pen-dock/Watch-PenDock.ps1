@@ -200,7 +200,8 @@ if ($ReplayFile) {
     return
 }
 $mutex = [Threading.Mutex]::new($false, 'Local\Sheng.M80p.PenDock')
-if (!$mutex.WaitOne(0)) { $mutex.Dispose(); return }
+try { $owned = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $owned = $true }
+if (!$owned) { $mutex.Dispose(); return }
 try {
     $watcher = [IO.FileSystemWatcher]::new((Split-Path $log), (Split-Path $log -Leaf))
     $watcher.NotifyFilter = [IO.NotifyFilters]'Size,LastWrite'
