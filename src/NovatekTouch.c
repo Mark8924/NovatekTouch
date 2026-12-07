@@ -22,6 +22,10 @@
 #include "NvtProtocol.h"
 #include "NvtTouchCore.h"
 
+#ifndef NVT_VERBOSE_LOG
+#define NVT_VERBOSE_LOG 0
+#endif
+
 #define NVT_DMA_BYTES           (64U * 1024U)
 #define NVT_WRAPPER_SIZE        0x2000U
 #define NVT_FIRMWARE_TAG        0x46544E57U
@@ -627,10 +631,12 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
     unsigned dtype = ext->frame_buf[NVT_THP_HEADER_LEN + 0x38U];
     if (ftype != 2U && ftype != 4U) return;
     if (dtype == 0x1DU) {
+#if NVT_VERBOSE_LOG
         if (ext->diag_frames < 30U) {
             ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "DROP dt=0x1d stylus frame\r\n");
             ext->diag_frames++;
         }
+#endif
         return;
     }
     nvt_frame_matrix(ext->frame_buf, ext->matrix_buf);
@@ -642,6 +648,7 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
     }
     /* Real NT36532E capacitance matrix is centered near ~10000; reject non-matrix / corrupt frames */
     if (mn < 0 || mx > 25000) {
+#if NVT_VERBOSE_LOG
         if (ext->diag_frames < 30U) {
             char line[128];
             size_t pos = 0;
@@ -658,11 +665,13 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
             ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", line);
             ext->diag_frames++;
         }
+#endif
         return;
     }
 
     struct nvt_contact contacts[NVT_SLOTS];
     int n = nvt_touch_process(ext->core, ext->matrix_buf, ftype, contacts, NVT_SLOTS);
+#if NVT_VERBOSE_LOG
     if (ext->diag_frames < 8U || (n > 0 && ext->diag_frames < 30U)) {
         char line[192];
         size_t pos = 0;
@@ -696,6 +705,7 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
         ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", line);
         ext->diag_frames++;
     }
+#endif
     if (n < 0) return;
     if (n > (int)NVT_MAX_REPORT_CONTACTS) n = (int)NVT_MAX_REPORT_CONTACTS;
 
@@ -902,12 +912,22 @@ static void nvt_recover_chip(NVT_DEV_EXT *ext, const char *tag) {
         }
     }
 
-    /* Heal QUP1 SE4 GIC_SPI 357 (GSIV 0x185) FIRST if HAL/Standby masked or wedged it */
+    /* Heal QUP1 SE4 GIC_SPI 357 (GSIV 0x185) ONLY if truly disabled or stuck pending with zero ISR progress */
     if (ext->gicd_va && ext->spi_irq_obj &&
         sm8550_gic_spi_info(ext->gicd_va, SM8550_GSIV_QUP1_SE4, &sgi)) {
         if (ext->saved_spi_gic_prio == 0U && sgi.en == 1U && sgi.prio > 0U && sgi.prio < 0xF0U)
             ext->saved_spi_gic_prio = sgi.prio;
-        BOOLEAN spi_need_heal = (sgi.en == 0U) || (sgi.en == 1U && sgi.pend == 1U && sgi.act == 0U);
+        BOOLEAN spi_need_heal = (sgi.en == 0U);
+        if (!spi_need_heal && sgi.en == 1U && sgi.pend == 1U && sgi.act == 0U) {
+            ULONG before_spi = __atomic_load_n(&ext->spi_irq_count, __ATOMIC_RELAXED);
+            ws_sleep_ms(10);
+            SM8550_GIC_SPI_INFO sgi2;
+            if (sm8550_gic_spi_info(ext->gicd_va, SM8550_GSIV_QUP1_SE4, &sgi2) &&
+                sgi2.en == 1U && sgi2.pend == 1U && sgi2.act == 0U &&
+                __atomic_load_n(&ext->spi_irq_count, __ATOMIC_RELAXED) == before_spi) {
+                spi_need_heal = TRUE;
+            }
+        }
         if (spi_need_heal) {
             geni_spi_set_irq_mode(&ext->spi, 0);
             sm8550_gic_spi_heal_stuck(ext->gicd_va, SM8550_GSIV_QUP1_SE4, ext->saved_spi_gic_prio);
@@ -969,12 +989,14 @@ static void nvt_recover_chip(NVT_DEV_EXT *ext, const char *tag) {
             if (ext->saved_gic_prio == 0U && gi.en == 1U && gi.prio > 0U && gi.prio < 0xF0U)
                 ext->saved_gic_prio = gi.prio;
             BOOLEAN need_heal = (gi.en == 0U);
-            if (!need_heal && gi.en == 1U && gi.pend == 1U && gi.act == 0U) {
+            if (!need_heal && gi.en == 1U && gi.pend == 1U && gi.act == 0U &&
+                sm8550_gpio_intr_pending(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ)) {
                 ULONG before_irq = __atomic_load_n(&ext->irq_count, __ATOMIC_RELAXED);
                 ws_sleep_ms(25);
                 SM8550_GIC_SPI_INFO gi2;
                 if (sm8550_gic_spi_info(ext->gicd_va, SM8550_GSIV_TLMM_SUMMARY, &gi2) &&
                     gi2.en == 1U && gi2.pend == 1U && gi2.act == 0U &&
+                    sm8550_gpio_intr_pending(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ) &&
                     __atomic_load_n(&ext->irq_count, __ATOMIC_RELAXED) == before_irq) {
                     gi_pre = gi2;
                     need_heal = TRUE;
@@ -992,11 +1014,15 @@ static void nvt_recover_chip(NVT_DEV_EXT *ext, const char *tag) {
         }
     }
 
-    /* Avoid spamming NTFS every 4s during healthy idle; always log Resume, reloads, heals, or abnormal GIC state. */
+    /* Avoid spamming NTFS during healthy watchdog ticks; only log Resume, reloads, heals, or abnormal GIC state. */
     if (is_wd && !healed_gic && !healed_spi_gic && ok && stray_cnt == 0U && gi.en == 1U && gi.pend == 0U) {
+#if NVT_VERBOSE_LOG
         ULONG cnt = ++ext->wd_alive_logs;
         if (cnt > 2U && (cnt % 64U) != 0U)
             return;
+#else
+        return;
+#endif
     }
 
     char line[288];
@@ -1090,6 +1116,7 @@ static VOID NTAPI NvtWatchdogThread(PVOID Context) {
     LARGE_INTEGER interval;
     interval.QuadPart = -20000000LL; /* 2-second zero-overhead GIC/TLMM/FW self-heal */
     ULONG last_irq = __atomic_load_n(&ext->irq_count, __ATOMIC_RELAXED);
+    ULONG last_spi_irq = __atomic_load_n(&ext->spi_irq_count, __ATOMIC_RELAXED);
     ULONG idle_ticks = 0U;
     while (__atomic_load_n(&ext->stopping, __ATOMIC_ACQUIRE) == 0) {
         NTSTATUS wt = KeWaitForSingleObject(&ext->stop_ev, Executive, KernelMode, FALSE, &interval);
@@ -1097,20 +1124,24 @@ static VOID NTAPI NvtWatchdogThread(PVOID Context) {
             break;
         if (__atomic_load_n(&ext->in_d3, __ATOMIC_ACQUIRE) || !ext->tlmm_va || !ext->irq_obj) {
             last_irq = __atomic_load_n(&ext->irq_count, __ATOMIC_RELAXED);
+            last_spi_irq = __atomic_load_n(&ext->spi_irq_count, __ATOMIC_RELAXED);
             idle_ticks = 0U;
             continue;
         }
         ULONG cur_irq = __atomic_load_n(&ext->irq_count, __ATOMIC_RELAXED);
+        ULONG cur_spi_irq = __atomic_load_n(&ext->spi_irq_count, __ATOMIC_RELAXED);
         uint32_t icfg = mmio_read32(ext->tlmm_va, TLMM_GPIO_INTR_CFG(SHENG_GPIO_TOUCH_IRQ));
         BOOLEAN irq_disarmed = ((icfg & 0xFFU) != 0x77U);
         uint32_t gic_en = 1U, gic_pend = 0U, gic_act = 0U;
         if (ext->gicd_va)
             (void)sm8550_gic_spi_state(ext->gicd_va, SM8550_GSIV_TLMM_SUMMARY, &gic_en, &gic_pend, &gic_act);
-        BOOLEAN gic_wedged = (gic_en == 0U) || (gic_en == 1U && gic_pend == 1U && gic_act == 0U && cur_irq == last_irq);
+        BOOLEAN gic_wedged = (gic_en == 0U) ||
+            (gic_en == 1U && gic_pend == 1U && gic_act == 0U && cur_irq == last_irq &&
+             sm8550_gpio_intr_pending(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ));
         if (!gic_wedged && ext->gicd_va && ext->spi_irq_obj && !ext->spi.poll_only) {
             uint32_t s_en = 1U, s_pend = 0U, s_act = 0U;
             if (sm8550_gic_spi_state(ext->gicd_va, SM8550_GSIV_QUP1_SE4, &s_en, &s_pend, &s_act)) {
-                if (s_en == 0U || (s_en == 1U && s_pend == 1U && s_act == 0U))
+                if (s_en == 0U || (s_en == 1U && s_pend == 1U && s_act == 0U && cur_spi_irq == last_spi_irq))
                     gic_wedged = TRUE;
             }
         }
@@ -1125,6 +1156,7 @@ static VOID NTAPI NvtWatchdogThread(PVOID Context) {
             KeInsertQueueDpc(&ext->irq_dpc, NULL, NULL);
         }
         last_irq = cur_irq;
+        last_spi_irq = cur_spi_irq;
     }
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
@@ -1187,6 +1219,7 @@ static NTSTATUS NvtInternalIoctl(PDEVICE_OBJECT Dev, PIRP Irp) {
             packet->reportBuffer && packet->reportBufferLen >= 2U) {
             uint8_t val = packet->reportBuffer[1];
             __atomic_store_n(&ext->ptp_input_mode, val, __ATOMIC_RELEASE);
+#if NVT_VERBOSE_LOG
             char line[96];
             size_t pos = 0;
             nvt_append_str(line, &pos, sizeof(line), "PTP: SET_FEATURE InputMode=");
@@ -1196,11 +1229,13 @@ static NTSTATUS NvtInternalIoctl(PDEVICE_OBJECT Dev, PIRP Irp) {
                            : (val == NVT_PTP_INPUT_MODE_MOUSE ? " (Mouse)\r\n" : " (Other)\r\n"));
             line[pos] = 0;
             ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", line);
+#endif
             st = STATUS_SUCCESS; info = 2U;
         } else if (packet->reportId == NVT_REPORT_ID_PTP_SEL &&
                    packet->reportBuffer && packet->reportBufferLen >= 2U) {
             uint8_t sel = (uint8_t)(packet->reportBuffer[1] & 0x03U);
             __atomic_store_n(&ext->ptp_selective, sel, __ATOMIC_RELEASE);
+#if NVT_VERBOSE_LOG
             char line[80];
             size_t pos = 0;
             nvt_append_str(line, &pos, sizeof(line), "PTP: SET_FEATURE Selective=");
@@ -1208,6 +1243,7 @@ static NTSTATUS NvtInternalIoctl(PDEVICE_OBJECT Dev, PIRP Irp) {
             nvt_append_str(line, &pos, sizeof(line), "\r\n");
             line[pos] = 0;
             ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", line);
+#endif
             st = STATUS_SUCCESS; info = 2U;
         }
     } else if (code == IOCTL_HID_GET_FEATURE && Irp->UserBuffer) {
@@ -1345,7 +1381,7 @@ static NTSTATUS NvtStart(PDEVICE_OBJECT Dev, PDEVICE_OBJECT Pdo, NVT_DEV_EXT *ex
         ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtStart: FAIL load_firmware\r\n");
         return status;
     }
-    ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtStart v2.3.0.0: OK dedicated-input-thread + floor10 + per-axis-1Euro-rev-reset + WHLK-mm\r\n");
+    ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtStart v2.4.4.0: OK dedicated-input-thread + floor10 + per-axis-1Euro-rev-reset + WHLK-mm\r\n");
 
     KeInitializeDpc(&ext->irq_dpc, NvtIrqDpc, Dev);
     KeInitializeDpc(&ext->spi_dpc, NvtSpiDpc, ext);
@@ -1417,11 +1453,11 @@ static NTSTATUS NvtStart(PDEVICE_OBJECT Dev, PDEVICE_OBJECT Pdo, NVT_DEV_EXT *ex
         ext->spi.irq_wait = nvt_spi_irq_wait;
         geni_spi_set_irq_mode(&ext->spi, 1);
         ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log",
-            "NvtStart v2.4.1.0: QUP1 SE4 GIC_SPI 357 CONNECTED (Linux 1:1 SE_DMA IRQ + Exclusive-ISR-TRUE + GIC389 self-heal)\r\n");
+            "NvtStart v2.4.4.0: QUP1 SE4 GIC_SPI 357 CONNECTED (Linux 1:1 SE_DMA IRQ + Exclusive-ISR-TRUE + GIC389 self-heal)\r\n");
     } else {
         geni_spi_set_irq_mode(&ext->spi, 0);
         ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log",
-            "NvtStart v2.4.1.0: QUP1 SE4 IRQ absent in ACPI -> sleep+poll fallback (update UEFI for 100% IRQ SE_DMA)\r\n");
+            "NvtStart v2.4.4.0: QUP1 SE4 IRQ absent in ACPI -> sleep+poll fallback (update UEFI for 100% IRQ SE_DMA)\r\n");
     }
 
     if (NT_SUCCESS(status)) {
