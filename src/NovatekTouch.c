@@ -31,8 +31,21 @@
 #define NVT_REPORT_ID_TOUCH     0x01U
 #define NVT_REPORT_ID_MAX_CNT   0x02U
 #define NVT_REPORT_ID_THQA      0x03U
+#define NVT_REPORT_ID_PTP       0x04U
+#define NVT_REPORT_ID_PTP_CAPS  0x05U
+#define NVT_REPORT_ID_PTP_SEL   0x06U
+#define NVT_REPORT_ID_PTP_THQA  0x07U
+#define NVT_REPORT_ID_PTP_MODE  0x08U
+#define NVT_REPORT_ID_MOUSE     0x09U
 #define IO_KEYBOARD_INCREMENT   6
 #define NVT_MAX_REPORT_CONTACTS 10U
+#define NVT_PTP_MAX_CONTACTS    5U
+#define NVT_PTP_INPUT_MODE_MOUSE 0x00U
+#define NVT_PTP_INPUT_MODE_PTP  0x03U
+#define NVT_PANEL_STATE_MAGIC   0x50U
+#define NVT_EMIT_TOUCHSCREEN    0L
+#define NVT_EMIT_PTP_TOUCHPAD   1L
+#define NVT_EMIT_SUPPRESSED     2L
 #define SM8550_GSIV_QUP1_SE4    389U /* 0x185 = GIC_SPI 357 + 32 (spi4@0xa90000) */
 
 #pragma pack(push, 1)
@@ -49,9 +62,25 @@ typedef struct _NVT_HID_TOUCH_REPORT {
     uint16_t        scan_time;      /* 100 us units (Usage 0x56) */
     uint8_t         contact_count;  /* 0 .. 10 (Usage 0x54) */
 } NVT_HID_TOUCH_REPORT;
+
+typedef struct _NVT_HID_PTP_CONTACT {
+    uint8_t  flags;         /* bit 0 = confidence, bit 1 = tip switch */
+    uint8_t  contact_id;
+    uint16_t x;             /* 0 .. 30479 (mapped to 4.724 in / 120.0 mm WHLK PTP surface) */
+    uint16_t y;             /* 0 .. 20319 (mapped to 3.150 in /  80.0 mm WHLK PTP surface) */
+} NVT_HID_PTP_CONTACT;
+
+typedef struct _NVT_HID_PTP_REPORT {
+    uint8_t             report_id;
+    NVT_HID_PTP_CONTACT contacts[NVT_PTP_MAX_CONTACTS];
+    uint16_t            scan_time;      /* 100 us units (Usage 0x56) */
+    uint8_t             contact_count;  /* 0 .. 5 (Usage 0x54) */
+    uint8_t             buttons;        /* bit 0 = ClickPad button */
+} NVT_HID_PTP_REPORT;
 #pragma pack(pop)
 
 _Static_assert(sizeof(NVT_HID_TOUCH_REPORT) == 64U, "NVT_HID_TOUCH_REPORT size mismatch");
+_Static_assert(sizeof(NVT_HID_PTP_REPORT) == 35U, "NVT_HID_PTP_REPORT size mismatch");
 
 static const uint8_t g_NvtThqaBlob[256] = {
     0xFC, 0x28, 0xFE, 0x84, 0x40, 0xCB, 0x9A, 0x87, 0x0D, 0xBE, 0x57, 0x3C, 0xB6, 0x70, 0x09, 0x88,
@@ -82,6 +111,24 @@ static const uint8_t g_NvtThqaBlob[256] = {
     0x05, 0x01, 0x55, 0x0E, 0x65, 0x11, /* Generic Desktop, UnitExp -2, SI Linear (0.1 mm) */ \
     0x09, 0x30, 0x15, 0x00, 0x26, 0x0F, 0x77, 0x35, 0x00, 0x46, 0x4B, 0x0A, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02, /* X: 0..30479, 263.5 mm */ \
     0x09, 0x31, 0x15, 0x00, 0x26, 0x5F, 0x4F, 0x35, 0x00, 0x46, 0xDD, 0x06, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02, /* Y: 0..20319, 175.7 mm */ \
+    0x55, 0x00, 0x65, 0x00, \
+    0xC0
+
+/* Windows 11 WHLK Precision Touchpad Finger item:
+ * Uses WHLK-validated English Linear (0.001 in) 4.724 in x 3.150 in (120.0 mm x 80.0 mm, exact 3:2)
+ * so win32kbase PTP dimension validation accepts it (263.5 mm tablet width exceeds win32k PTP max!)
+ * and provides comfortable 1-swipe cursor travel across 4K/2K/1080p external displays. */
+#define HID_PTP_FINGER_ITEM \
+    0x05, 0x0D, 0x09, 0x22, 0xA1, 0x02, /* Usage Page (Digitizer), Usage (Finger), Collection (Logical) */ \
+    0x15, 0x00, 0x25, 0x01, 0x35, 0x00, 0x45, 0x01, 0x55, 0x00, 0x65, 0x00, \
+    0x75, 0x01, 0x95, 0x01, \
+    0x09, 0x47, 0x81, 0x02,             /*   Confidence (1 bit) */ \
+    0x09, 0x42, 0x81, 0x02,             /*   Tip Switch (1 bit) */ \
+    0x75, 0x06, 0x95, 0x01, 0x81, 0x03, /*   Padding (6 bits) */ \
+    0x09, 0x51, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x35, 0x00, 0x46, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02, /* Contact ID */ \
+    0x05, 0x01, 0x55, 0x0D, 0x65, 0x13, /*   Generic Desktop, UnitExp -3, English Linear (0.001 in) */ \
+    0x09, 0x30, 0x15, 0x00, 0x26, 0x0F, 0x77, 0x35, 0x00, 0x46, 0x74, 0x12, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02, /* X: 0..30479, 4.724 in (120 mm) */ \
+    0x09, 0x31, 0x15, 0x00, 0x26, 0x5F, 0x4F, 0x35, 0x00, 0x46, 0x4E, 0x0C, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02, /* Y: 0..20319, 3.150 in (80 mm) */ \
     0x55, 0x00, 0x65, 0x00, \
     0xC0
 
@@ -121,6 +168,104 @@ static const uint8_t g_NvtHidReportDesc[] = {
     0x15, 0x00, 0x26, 0xFF, 0x00,
     0x75, 0x08, 0x96, 0x00, 0x01, /* Report Count (256) */
     0xB1, 0x02,             /*   Feature (Data,Var,Abs) */
+    0xC0,
+
+    /* ---- Collection 2: Windows 11 Precision Touchpad (Report ID 0x04, STRICT Second-screen-only) ---- */
+    0x05, 0x0D,             /* Usage Page (Digitizers) */
+    0x09, 0x05,             /* Usage (Touch Pad) */
+    0xA1, 0x01,             /* Collection (Application) */
+    0x85, NVT_REPORT_ID_PTP,
+    HID_PTP_FINGER_ITEM, HID_PTP_FINGER_ITEM, HID_PTP_FINGER_ITEM, HID_PTP_FINGER_ITEM, HID_PTP_FINGER_ITEM,
+    0x05, 0x0D,
+    0x55, 0x0C,             /*   Unit Exponent (-4 => 100 us) */
+    0x66, 0x01, 0x10,       /*   Unit (Seconds) */
+    0x15, 0x00, 0x27, 0xFF, 0xFF, 0x00, 0x00,
+    0x35, 0x00, 0x47, 0xFF, 0xFF, 0x00, 0x00,
+    0x75, 0x10, 0x95, 0x01,
+    0x09, 0x56,             /*   Usage (Scan Time) */
+    0x81, 0x02,
+    0x55, 0x00, 0x65, 0x00,
+    0x09, 0x54,             /*   Usage (Contact Count) */
+    0x15, 0x00, 0x25, NVT_PTP_MAX_CONTACTS,
+    0x35, 0x00, 0x45, NVT_PTP_MAX_CONTACTS,
+    0x75, 0x08, 0x95, 0x01,
+    0x81, 0x02,
+    /* ClickPad Button 1 (1 bit) + 7-bit pad */
+    0x05, 0x09, 0x09, 0x01,
+    0x15, 0x00, 0x25, 0x01, 0x35, 0x00, 0x45, 0x01,
+    0x75, 0x01, 0x95, 0x01,
+    0x81, 0x02,
+    0x75, 0x07, 0x95, 0x01,
+    0x81, 0x03,
+    /* Feature Report 0x05: PTP Contact Count Maximum (4 bits) + Button Type (1 bit = ClickPad) + 3-bit pad */
+    0x85, NVT_REPORT_ID_PTP_CAPS,
+    0x05, 0x0D,
+    0x09, 0x55,             /*   Contact Count Maximum */
+    0x15, 0x00, 0x25, 0x0F, 0x35, 0x00, 0x45, 0x0F,
+    0x75, 0x04, 0x95, 0x01,
+    0xB1, 0x02,
+    0x09, 0x59,             /*   Pad Type / Button Type (0 = ClickPad) */
+    0x15, 0x00, 0x25, 0x01, 0x35, 0x00, 0x45, 0x01,
+    0x75, 0x01, 0x95, 0x01,
+    0xB1, 0x02,
+    0x75, 0x03, 0x95, 0x01,
+    0xB1, 0x03,
+    /* Feature Report 0x06: PTP Selective Reporting (Surface Switch + Button Switch) */
+    0x85, NVT_REPORT_ID_PTP_SEL,
+    0x09, 0x57,             /*   Surface Switch */
+    0x09, 0x58,             /*   Button Switch */
+    0x15, 0x00, 0x25, 0x01,
+    0x75, 0x01, 0x95, 0x02,
+    0xB1, 0x02,
+    0x75, 0x06, 0x95, 0x01,
+    0xB1, 0x03,
+    /* Feature Report 0x07: Windows PTP THQA Certification Blob (256 bytes) */
+    0x85, NVT_REPORT_ID_PTP_THQA,
+    0x06, 0x00, 0xFF,       /*   Usage Page (Vendor Defined 0xFF00) */
+    0x09, 0xC5,             /*   Usage (0xC5) */
+    0x15, 0x00, 0x26, 0xFF, 0x00,
+    0x75, 0x08, 0x96, 0x00, 0x01,
+    0xB1, 0x02,
+    0xC0,
+
+    /* ---- Collection 3: Precision Touchpad Configuration TLC (Report ID 0x08 Input Mode) ---- */
+    0x05, 0x0D,             /* Usage Page (Digitizers) */
+    0x09, 0x0E,             /* Usage (Configuration) */
+    0xA1, 0x01,             /* Collection (Application) */
+    0x85, NVT_REPORT_ID_PTP_MODE,
+    0x09, 0x23,             /*   Usage (Device Settings) */
+    0xA1, 0x02,             /*   Collection (Logical) */
+    0x09, 0x52,             /*     Usage (Input Mode) */
+    0x15, 0x00, 0x25, 0x0A,
+    0x75, 0x08, 0x95, 0x01,
+    0xB1, 0x02,             /*     Feature (Data,Var,Abs) */
+    0xC0,
+    0xC0,
+
+    /* ---- Collection 4: Standard Relative Mouse Fallback TLC (Report ID 0x09, WHLK PTP requirement) ---- */
+    0x05, 0x01,             /* Usage Page (Generic Desktop) */
+    0x09, 0x02,             /* Usage (Mouse) */
+    0xA1, 0x01,             /* Collection (Application) */
+    0x85, NVT_REPORT_ID_MOUSE,
+    0x09, 0x01,             /*   Usage (Pointer) */
+    0xA1, 0x00,             /*   Collection (Physical) */
+    0x05, 0x09, 0x19, 0x01, 0x29, 0x02,
+    0x15, 0x00, 0x25, 0x01,
+    0x75, 0x01, 0x95, 0x02,
+    0x81, 0x02,             /*     Buttons 1..2 */
+    0x75, 0x06, 0x95, 0x01,
+    0x81, 0x03,             /*     Padding (6 bits) */
+    0x05, 0x01,
+    0x09, 0x30, 0x09, 0x31, /*     X, Y */
+    0x16, 0x01, 0x80,       /*     Logical Min (-32767) */
+    0x26, 0xFF, 0x7F,       /*     Logical Max (32767) */
+    0x75, 0x10, 0x95, 0x02,
+    0x81, 0x06,             /*     Input (Data,Var,Rel) */
+    0x09, 0x38,             /*     Wheel */
+    0x15, 0x81, 0x25, 0x7F,
+    0x75, 0x08, 0x95, 0x01,
+    0x81, 0x06,             /*     Input (Data,Var,Rel) */
+    0xC0,
     0xC0
 };
 
@@ -160,6 +305,13 @@ typedef struct _NVT_DEV_EXT {
     unsigned       diag_frames;
     int            prev_count;
     NVT_HID_CONTACT prev_contacts[NVT_MAX_REPORT_CONTACTS];
+    PCALLBACK_OBJECT panel_cb_obj;
+    PVOID          panel_cb_reg;
+    volatile LONG  desired_emit_mode;
+    LONG           active_emit_mode;
+    volatile uint8_t ptp_input_mode;
+    volatile uint8_t ptp_selective;
+    BOOLEAN        ptp_first_logged;
     volatile LONG  in_d3;
     volatile LONG  stopping;
     volatile LONG  release_pending;
@@ -413,6 +565,26 @@ static void nvt_append_hex32(char *dst, size_t *pos, size_t cap, uint32_t v) {
     }
 }
 
+static VOID NvtReleaseAllContacts(NVT_DEV_EXT *ext);
+
+static VOID NvtLogModeTransition(LONG mode) {
+    ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log",
+                 mode == NVT_EMIT_PTP_TOUCHPAD
+                     ? "PanelState: mode -> 12.4in PTP_Touchpad (Second-screen-only)\r\n"
+                     : (mode == NVT_EMIT_TOUCHSCREEN
+                            ? "PanelState: mode -> Touchscreen\r\n"
+                            : "PanelState: mode -> Suppressed (display off)\r\n"));
+}
+
+static VOID NvtSyncEmitMode(NVT_DEV_EXT *ext) {
+    LONG desired_mode = __atomic_load_n(&ext->desired_emit_mode, __ATOMIC_ACQUIRE);
+    if (desired_mode != ext->active_emit_mode) {
+        NvtReleaseAllContacts(ext);
+        ext->active_emit_mode = desired_mode;
+        NvtLogModeTransition(desired_mode);
+    }
+}
+
 static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
     uint8_t peek[NVT_THP_PEEK_LEN];
     if (nvt_peek_frame_header(&ext->chip, peek) != 0) {
@@ -527,6 +699,81 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
     if (n < 0) return;
     if (n > (int)NVT_MAX_REPORT_CONTACTS) n = (int)NVT_MAX_REPORT_CONTACTS;
 
+    /* STRICT routing:
+     *   - PC-only / Extend / Clone (internal panel ON) -> Touchscreen
+     *   - Second-screen-only (internal panel OFF, DP/HDMI ON) -> 12.4" Precision Touchpad
+     *   - Both OFF (sleep/blank) -> Suppressed */
+    NvtSyncEmitMode(ext);
+    if (ext->active_emit_mode == NVT_EMIT_SUPPRESSED) {
+        return;
+    }
+    if (ext->active_emit_mode == NVT_EMIT_PTP_TOUCHPAD) {
+        uint8_t mode = __atomic_load_n(&ext->ptp_input_mode, __ATOMIC_ACQUIRE);
+        uint8_t sel  = __atomic_load_n(&ext->ptp_selective, __ATOMIC_ACQUIRE);
+        if (mode == NVT_PTP_INPUT_MODE_MOUSE || (sel & 0x01U) == 0U) {
+            return;
+        }
+        int ptp_n = (n > (int)NVT_PTP_MAX_CONTACTS) ? (int)NVT_PTP_MAX_CONTACTS : n;
+        NVT_HID_PTP_REPORT ptp;
+        for (size_t i = 0; i < sizeof(ptp); i++) ((uint8_t *)&ptp)[i] = 0;
+        ptp.report_id = NVT_REPORT_ID_PTP;
+        ptp.scan_time = hid_scan_time_100us();
+        int out_n = 0;
+
+        for (int i = 0; i < ptp_n && out_n < (int)NVT_PTP_MAX_CONTACTS; i++) {
+            int cx = contacts[i].x < 0 ? 0 : (contacts[i].x > 30479 ? 30479 : contacts[i].x);
+            int cy = contacts[i].y < 0 ? 0 : (contacts[i].y > 20319 ? 20319 : contacts[i].y);
+            ptp.contacts[out_n].flags = 0x03U; /* Confidence=1 (bit 0), Tip=1 (bit 1) */
+            ptp.contacts[out_n].contact_id = (uint8_t)contacts[i].tracking_id;
+            ptp.contacts[out_n].x = (uint16_t)cx;
+            ptp.contacts[out_n].y = (uint16_t)(20319 - cy);
+            out_n++;
+        }
+        for (int p = 0; p < ext->prev_count && out_n < (int)NVT_PTP_MAX_CONTACTS; p++) {
+            uint8_t pid = ext->prev_contacts[p].contact_id;
+            BOOLEAN still_down = FALSE;
+            for (int i = 0; i < ptp_n; i++) {
+                if ((uint8_t)contacts[i].tracking_id == pid) { still_down = TRUE; break; }
+            }
+            if (!still_down) {
+                ptp.contacts[out_n].flags = 0x01U; /* Confidence=1, Tip=0 = clean PTP lift */
+                ptp.contacts[out_n].contact_id = pid;
+                ptp.contacts[out_n].x = ext->prev_contacts[p].x;
+                ptp.contacts[out_n].y = ext->prev_contacts[p].y;
+                out_n++;
+            }
+        }
+        if (out_n == 0) return;
+        ptp.contact_count = (uint8_t)out_n;
+        ptp.buttons = 0U;
+
+        PIRP irp = hid_take_read(&ext->read, FALSE);
+        if (!irp)
+            return;
+        ext->prev_count = ptp_n;
+        for (int i = 0; i < ptp_n; i++) {
+            ext->prev_contacts[i].flags = 0x07U;
+            ext->prev_contacts[i].contact_id = ptp.contacts[i].contact_id;
+            ext->prev_contacts[i].x = ptp.contacts[i].x;
+            ext->prev_contacts[i].y = ptp.contacts[i].y;
+        }
+        ULONG length = IoGetCurrentIrpStackLocation(irp)->Parameters.DeviceIoControl.OutputBufferLength;
+        if (irp->UserBuffer && length >= sizeof(NVT_HID_PTP_REPORT)) {
+            *(NVT_HID_PTP_REPORT *)irp->UserBuffer = ptp;
+            irp->IoStatus.Status = STATUS_SUCCESS;
+            irp->IoStatus.Information = sizeof(NVT_HID_PTP_REPORT);
+            IoCompleteRequest(irp, IO_KEYBOARD_INCREMENT);
+            if (!ext->ptp_first_logged) {
+                ext->ptp_first_logged = TRUE;
+                ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log",
+                             "PTP: first 12.4in Precision Touchpad report delivered\r\n");
+            }
+        } else {
+            hid_complete_irp(irp, STATUS_BUFFER_TOO_SMALL, 0);
+        }
+        return;
+    }
+
     /* Build WHLK-compliant parallel report: active contacts (Tip=1) + lifted previous contacts (Tip=0) */
     NVT_HID_TOUCH_REPORT rep_local;
     for (size_t i = 0; i < sizeof(rep_local); i++) ((uint8_t *)&rep_local)[i] = 0;
@@ -582,6 +829,34 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
 
 static VOID NvtReleaseAllContacts(NVT_DEV_EXT *ext) {
     if (ext->prev_count <= 0) return;
+    if (ext->active_emit_mode == NVT_EMIT_PTP_TOUCHPAD) {
+        NVT_HID_PTP_REPORT ptp;
+        for (size_t i = 0; i < sizeof(ptp); i++) ((uint8_t *)&ptp)[i] = 0;
+        ptp.report_id = NVT_REPORT_ID_PTP;
+        ptp.scan_time = hid_scan_time_100us();
+        int out_n = ext->prev_count;
+        if (out_n > (int)NVT_PTP_MAX_CONTACTS) out_n = (int)NVT_PTP_MAX_CONTACTS;
+        for (int p = 0; p < out_n; p++) {
+            ptp.contacts[p].flags = 0x01U; /* Confidence=1, Tip=0 = clean PTP lift */
+            ptp.contacts[p].contact_id = ext->prev_contacts[p].contact_id;
+            ptp.contacts[p].x = ext->prev_contacts[p].x;
+            ptp.contacts[p].y = ext->prev_contacts[p].y;
+        }
+        ext->prev_count = 0;
+        ptp.contact_count = (uint8_t)out_n;
+        PIRP irp = hid_take_read(&ext->read, FALSE);
+        if (!irp) return;
+        ULONG length = IoGetCurrentIrpStackLocation(irp)->Parameters.DeviceIoControl.OutputBufferLength;
+        if (irp->UserBuffer && length >= sizeof(NVT_HID_PTP_REPORT)) {
+            *(NVT_HID_PTP_REPORT *)irp->UserBuffer = ptp;
+            irp->IoStatus.Status = STATUS_SUCCESS;
+            irp->IoStatus.Information = sizeof(NVT_HID_PTP_REPORT);
+            IoCompleteRequest(irp, IO_KEYBOARD_INCREMENT);
+        } else {
+            hid_complete_irp(irp, STATUS_BUFFER_TOO_SMALL, 0);
+        }
+        return;
+    }
     NVT_HID_TOUCH_REPORT rep_local;
     for (size_t i = 0; i < sizeof(rep_local); i++) ((uint8_t *)&rep_local)[i] = 0;
     rep_local.report_id = NVT_REPORT_ID_TOUCH;
@@ -780,6 +1055,7 @@ static VOID NvtProcessPending(NVT_DEV_EXT *ext) {
     if (__atomic_exchange_n(&ext->release_pending, 0, __ATOMIC_ACQ_REL) != 0 ||
         __atomic_load_n(&ext->in_d3, __ATOMIC_ACQUIRE)) {
         NvtReleaseAllContacts(ext);
+        NvtSyncEmitMode(ext);
         if (__atomic_load_n(&ext->in_d3, __ATOMIC_ACQUIRE))
             return;
     }
@@ -905,6 +1181,35 @@ static NTSTATUS NvtInternalIoctl(PDEVICE_OBJECT Dev, PIRP Irp) {
         a->Size = sizeof(HID_DEVICE_ATTRIBUTES);
         a->VendorID = NVT_VENDOR_ID; a->ProductID = NVT_PRODUCT_ID; a->VersionNumber = 0x0108;
         st = STATUS_SUCCESS; info = sizeof(HID_DEVICE_ATTRIBUTES);
+    } else if (code == IOCTL_HID_SET_FEATURE && Irp->UserBuffer) {
+        HID_XFER_PACKET *packet = (HID_XFER_PACKET *)Irp->UserBuffer;
+        if (packet->reportId == NVT_REPORT_ID_PTP_MODE &&
+            packet->reportBuffer && packet->reportBufferLen >= 2U) {
+            uint8_t val = packet->reportBuffer[1];
+            __atomic_store_n(&ext->ptp_input_mode, val, __ATOMIC_RELEASE);
+            char line[96];
+            size_t pos = 0;
+            nvt_append_str(line, &pos, sizeof(line), "PTP: SET_FEATURE InputMode=");
+            nvt_append_i32(line, &pos, sizeof(line), (int)val);
+            nvt_append_str(line, &pos, sizeof(line),
+                           val == NVT_PTP_INPUT_MODE_PTP ? " (Precision Touchpad)\r\n"
+                           : (val == NVT_PTP_INPUT_MODE_MOUSE ? " (Mouse)\r\n" : " (Other)\r\n"));
+            line[pos] = 0;
+            ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", line);
+            st = STATUS_SUCCESS; info = 2U;
+        } else if (packet->reportId == NVT_REPORT_ID_PTP_SEL &&
+                   packet->reportBuffer && packet->reportBufferLen >= 2U) {
+            uint8_t sel = (uint8_t)(packet->reportBuffer[1] & 0x03U);
+            __atomic_store_n(&ext->ptp_selective, sel, __ATOMIC_RELEASE);
+            char line[80];
+            size_t pos = 0;
+            nvt_append_str(line, &pos, sizeof(line), "PTP: SET_FEATURE Selective=");
+            nvt_append_i32(line, &pos, sizeof(line), (int)sel);
+            nvt_append_str(line, &pos, sizeof(line), "\r\n");
+            line[pos] = 0;
+            ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", line);
+            st = STATUS_SUCCESS; info = 2U;
+        }
     } else if (code == IOCTL_HID_GET_FEATURE && Irp->UserBuffer) {
         HID_XFER_PACKET *packet = (HID_XFER_PACKET *)Irp->UserBuffer;
         if ((packet->reportId == NVT_REPORT_ID_MAX_CNT || packet->reportId == NVT_REPORT_ID_TOUCH) &&
@@ -918,6 +1223,27 @@ static NTSTATUS NvtInternalIoctl(PDEVICE_OBJECT Dev, PIRP Irp) {
             for (size_t i = 0; i < sizeof(g_NvtThqaBlob); i++)
                 packet->reportBuffer[1U + i] = g_NvtThqaBlob[i];
             st = STATUS_SUCCESS; info = 1U + sizeof(g_NvtThqaBlob);
+        } else if ((packet->reportId == NVT_REPORT_ID_PTP_CAPS || packet->reportId == NVT_REPORT_ID_PTP) &&
+                   packet->reportBuffer && packet->reportBufferLen >= 2U) {
+            packet->reportBuffer[0] = packet->reportId;
+            packet->reportBuffer[1] = (uint8_t)NVT_PTP_MAX_CONTACTS; /* MaxContacts=5, ButtonType=0 (ClickPad) */
+            st = STATUS_SUCCESS; info = 2U;
+        } else if (packet->reportId == NVT_REPORT_ID_PTP_SEL &&
+                   packet->reportBuffer && packet->reportBufferLen >= 2U) {
+            packet->reportBuffer[0] = NVT_REPORT_ID_PTP_SEL;
+            packet->reportBuffer[1] = __atomic_load_n(&ext->ptp_selective, __ATOMIC_ACQUIRE);
+            st = STATUS_SUCCESS; info = 2U;
+        } else if (packet->reportId == NVT_REPORT_ID_PTP_MODE &&
+                   packet->reportBuffer && packet->reportBufferLen >= 2U) {
+            packet->reportBuffer[0] = NVT_REPORT_ID_PTP_MODE;
+            packet->reportBuffer[1] = __atomic_load_n(&ext->ptp_input_mode, __ATOMIC_ACQUIRE);
+            st = STATUS_SUCCESS; info = 2U;
+        } else if (packet->reportId == NVT_REPORT_ID_PTP_THQA &&
+                   packet->reportBuffer && packet->reportBufferLen >= (1U + sizeof(g_NvtThqaBlob))) {
+            packet->reportBuffer[0] = NVT_REPORT_ID_PTP_THQA;
+            for (size_t i = 0; i < sizeof(g_NvtThqaBlob); i++)
+                packet->reportBuffer[1U + i] = g_NvtThqaBlob[i];
+            st = STATUS_SUCCESS; info = 1U + sizeof(g_NvtThqaBlob);
         }
     } else if (code == IOCTL_HID_READ_REPORT) {
         return hid_queue_read(&ext->read, Irp);
@@ -927,6 +1253,23 @@ static NTSTATUS NvtInternalIoctl(PDEVICE_OBJECT Dev, PIRP Irp) {
     Irp->IoStatus.Information = info;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
     return st;
+}
+
+static VOID NTAPI NvtPanelStateCallback(PVOID Context, PVOID Arg1, PVOID Arg2) {
+    NVT_DEV_EXT *ext = (NVT_DEV_EXT *)Context;
+    ULONG packed = (ULONG)(ULONG_PTR)Arg1;
+    (void)Arg2;
+    if (!ext || ((packed >> 24) & 0xFFU) != NVT_PANEL_STATE_MAGIC) return;
+    BOOLEAN panel_on = (packed & 1U) != 0U;
+    BOOLEAN dp_on    = (packed & 2U) != 0U;
+    LONG mode = panel_on ? NVT_EMIT_TOUCHSCREEN : (dp_on ? NVT_EMIT_PTP_TOUCHPAD : NVT_EMIT_SUPPRESSED);
+    LONG prev = __atomic_exchange_n(&ext->desired_emit_mode, mode, __ATOMIC_ACQ_REL);
+    if (prev != mode) {
+        __atomic_store_n(&ext->release_pending, 1, __ATOMIC_RELEASE);
+        if (__atomic_load_n(&ext->stopping, __ATOMIC_ACQUIRE) == 0) {
+            KeInsertQueueDpc(&ext->irq_dpc, NULL, NULL);
+        }
+    }
 }
 
 typedef struct __attribute__((packed)) _NVT_CM_PARTIAL_DESC {
@@ -1102,6 +1445,26 @@ static NTSTATUS NvtStart(PDEVICE_OBJECT Dev, PDEVICE_OBJECT Pdo, NVT_DEV_EXT *ex
             line[pos] = 0;
             ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", line);
         }
+        __atomic_store_n(&ext->ptp_input_mode, NVT_PTP_INPUT_MODE_PTP, __ATOMIC_RELEASE);
+        __atomic_store_n(&ext->ptp_selective, 0x03U, __ATOMIC_RELEASE);
+        __atomic_store_n(&ext->desired_emit_mode, NVT_EMIT_TOUCHSCREEN, __ATOMIC_RELEASE);
+        ext->active_emit_mode = NVT_EMIT_TOUCHSCREEN;
+        {
+            UNICODE_STRING cbName, reqName;
+            OBJECT_ATTRIBUTES oa;
+            PCALLBACK_OBJECT reqObj = NULL;
+            RtlInitUnicodeString(&cbName, L"\\Callback\\WinShengPanelState");
+            InitializeObjectAttributes(&oa, &cbName, OBJ_CASE_INSENSITIVE | OBJ_PERMANENT, NULL, NULL);
+            if (NT_SUCCESS(ExCreateCallback(&ext->panel_cb_obj, &oa, TRUE, TRUE)) && ext->panel_cb_obj) {
+                ext->panel_cb_reg = ExRegisterCallback(ext->panel_cb_obj, NvtPanelStateCallback, ext);
+            }
+            RtlInitUnicodeString(&reqName, L"\\Callback\\WinShengPanelStateReq");
+            InitializeObjectAttributes(&oa, &reqName, OBJ_CASE_INSENSITIVE | OBJ_PERMANENT, NULL, NULL);
+            if (NT_SUCCESS(ExCreateCallback(&reqObj, &oa, TRUE, TRUE)) && reqObj) {
+                ExNotifyCallback(reqObj, NULL, NULL);
+                ObDereferenceObject(reqObj);
+            }
+        }
         hid_enable_read(&ext->read);
         sm8550_gpio_intr_arm(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ, 1, TRUE);
         if (sm8550_gpio_read(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ)) {
@@ -1120,6 +1483,14 @@ static NTSTATUS NvtStart(PDEVICE_OBJECT Dev, PDEVICE_OBJECT Pdo, NVT_DEV_EXT *ex
 
 static VOID NvtStop(NVT_DEV_EXT *ext) {
     __atomic_store_n(&ext->stopping, 1, __ATOMIC_RELEASE);
+    if (ext->panel_cb_reg) {
+        ExUnregisterCallback(ext->panel_cb_reg);
+        ext->panel_cb_reg = NULL;
+    }
+    if (ext->panel_cb_obj) {
+        ObDereferenceObject(ext->panel_cb_obj);
+        ext->panel_cb_obj = NULL;
+    }
     if (ext->wd_thread) {
         KeSetEvent(&ext->stop_ev, 0, FALSE);
         (void)KeWaitForSingleObject(ext->wd_thread, Executive, KernelMode, FALSE, NULL);
