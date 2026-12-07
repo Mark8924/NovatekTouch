@@ -35,6 +35,7 @@
 #define SE_GENI_M_IRQ_STATUS 0x610
 #define SE_GENI_M_IRQ_EN 0x614
 #define SE_GENI_M_IRQ_CLEAR 0x618
+#define SE_GENI_S_IRQ_STATUS 0x640
 #define SE_GENI_S_IRQ_EN 0x644
 #define SE_GENI_S_IRQ_CLEAR 0x648
 #define SE_DMA_TX_IRQ_CLR 0xc44
@@ -206,6 +207,16 @@ struct geni_spi {
         size_t size;
     } dma;
     int allow_fifo_disabled;            // try FIFO mode even when FIFO_IF_DISABLE is set (the Linux fallback when no GPI channel exists)
+    // Linux spi-geni-qcom.c IRQ-driven SE_DMA completion hooks (optional; when poll_only==0 && irq_arm && irq_wait,
+    // transfer_dma blocks on the SE GIC_SPI interrupt with zero CPU spin).
+    void *irq_ctx;
+    void (*irq_arm)(void *ctx);
+    int  (*irq_wait)(void *ctx, unsigned timeout_ms);
+    void (*sleep_us)(void *ctx, unsigned us);
+    volatile uint32_t irq_tx_pending;
+    volatile uint32_t irq_rx_pending;
+    volatile uint32_t irq_active;
+    volatile uint32_t irq_err;
 };
 
 // Read-only: protocol, FIFO geometry, FIFO-disable flag, version. Safe to run before any register write; only valid when
@@ -217,7 +228,11 @@ int geni_spi_init(struct geni_spi *s);
 int geni_spi_setup(struct geni_spi *s, unsigned mode, unsigned chip_select);
 // Program the serial clock: divider from the SE source clock (sclk_hz) and the requested rate; clk_sel is the source index.
 int geni_spi_set_clock(struct geni_spi *s, unsigned speed_hz, unsigned sclk_hz, unsigned clk_sel);
-// With use_dma set the transfer runs through the SE DMA engine.
-// One full-duplex (rx!=NULL, tx!=NULL), TX-only or RX-only transfer of len bytes (8 bits per word), polled.
+// Enable or disable SE GIC interrupt delivery (SE_IRQ_EN) for Linux spi-geni-qcom.c IRQ-driven SE_DMA mode.
+void geni_spi_set_irq_mode(struct geni_spi *s, int enable);
+// Linux spi-geni-qcom.c geni_spi_isr() equivalent for GENI_SE_DMA mode.
+// Returns: 0 = IRQ_NONE, 1 = IRQ_HANDLED (in progress), 2 = IRQ_HANDLED + transfer complete (signal waiter).
+int geni_spi_handle_irq(struct geni_spi *s);
+// With use_dma set the transfer runs through the SE DMA engine (IRQ-driven if poll_only==0, else polled).
 int geni_spi_transfer(struct geni_spi *s, const uint8_t *tx, uint8_t *rx, size_t len, int keep_cs);
 #endif

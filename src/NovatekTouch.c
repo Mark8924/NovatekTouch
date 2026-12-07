@@ -137,11 +137,16 @@ typedef struct _NVT_DEV_EXT {
     uint8_t       *dma_buffer;
     struct geni_spi spi;
     PKINTERRUPT    irq_obj;
+    ULONG          irq_conn_ver;
+    PKINTERRUPT    spi_irq_obj;
     KDPC           irq_dpc;
+    KDPC           spi_dpc;
     KEVENT         input_ev;
+    KEVENT         spi_done_ev;
     PVOID          input_thread;
     HID_READ_SLOT  read;
     volatile ULONG work_pending;
+    volatile ULONG spi_irq_count;
     struct nvt_bus  bus;
     struct nvt_chip chip;
     struct nvt_fw_info fw_info;
@@ -204,6 +209,45 @@ static int nvt_win_spi_xfer(void *ctx, const uint8_t *tx, uint8_t *rx, size_t le
 static void nvt_win_delay_ms(void *ctx, unsigned ms) {
     (void)ctx;
     ws_sleep_ms(ms);
+}
+
+static void nvt_spi_sleep_us(void *ctx, unsigned us) {
+    (void)ctx;
+    LARGE_INTEGER interval;
+    interval.QuadPart = -(LONGLONG)us * 10LL;
+    (void)KeDelayExecutionThread(KernelMode, FALSE, &interval);
+}
+
+static void nvt_spi_irq_arm(void *ctx) {
+    NVT_DEV_EXT *ext = (NVT_DEV_EXT *)ctx;
+    LARGE_INTEGER zero = { .QuadPart = 0 };
+    (void)KeWaitForSingleObject(&ext->spi_done_ev, Executive, KernelMode, FALSE, &zero);
+}
+
+static int nvt_spi_irq_wait(void *ctx, unsigned timeout_ms) {
+    NVT_DEV_EXT *ext = (NVT_DEV_EXT *)ctx;
+    LARGE_INTEGER timeout;
+    timeout.QuadPart = -(LONGLONG)timeout_ms * 10000LL;
+    NTSTATUS st = KeWaitForSingleObject(&ext->spi_done_ev, Executive, KernelMode, FALSE, &timeout);
+    return st == STATUS_SUCCESS ? 0 : GENI_ERR_TIMEOUT;
+}
+
+static VOID NvtSpiDpc(PKDPC Dpc, PVOID DeferredContext, PVOID Arg1, PVOID Arg2) {
+    (void)Dpc; (void)Arg1; (void)Arg2;
+    NVT_DEV_EXT *ext = (NVT_DEV_EXT *)DeferredContext;
+    KeSetEvent(&ext->spi_done_ev, IO_KEYBOARD_INCREMENT, FALSE);
+}
+
+static BOOLEAN NvtSpiIsr(PKINTERRUPT Interrupt, PVOID ServiceContext) {
+    (void)Interrupt;
+    NVT_DEV_EXT *ext = (NVT_DEV_EXT *)ServiceContext;
+    int rc = geni_spi_handle_irq(&ext->spi);
+    if (rc == 0)
+        return FALSE;
+    __atomic_fetch_add(&ext->spi_irq_count, 1U, __ATOMIC_RELAXED);
+    if (rc == 2)
+        KeInsertQueueDpc(&ext->spi_dpc, NULL, NULL);
+    return TRUE;
 }
 
 static void nvt_cache_range(void *p, size_t len, int op) {
@@ -301,7 +345,7 @@ static BOOLEAN nvt_prepare_spi(NVT_DEV_EXT *ext) {
     if (!ext->spi_va || !ext->wrapper_va)
         return FALSE;
 
-    ext->spi = (struct geni_spi){0};
+    for (size_t k = 0; k < sizeof(ext->spi); k++) ((volatile uint8_t *)&ext->spi)[k] = 0;
     ext->spi.se = (struct geni_io){ (void *)ext->spi_va, nvt_reg_read, nvt_reg_write, nvt_win_delay_us };
     ext->spi.wrapper = (struct geni_io){ (void *)ext->wrapper_va, nvt_reg_read, nvt_reg_write, nvt_win_delay_us };
     ext->spi.poll_limit = 100000;
@@ -827,7 +871,31 @@ static NTSTATUS NvtInternalIoctl(PDEVICE_OBJECT Dev, PIRP Irp) {
     return st;
 }
 
-static NTSTATUS NvtStart(PDEVICE_OBJECT Dev, PDEVICE_OBJECT Pdo, NVT_DEV_EXT *ext) {
+typedef struct __attribute__((packed)) _NVT_CM_PARTIAL_DESC {
+    uint8_t  Type;
+    uint8_t  ShareDisposition;
+    uint16_t Flags;
+    union {
+        struct { uint32_t Level; uint32_t Vector; uint64_t Affinity; } Interrupt;
+        uint8_t Raw[16];
+    } u;
+} NVT_CM_PARTIAL_DESC;
+
+typedef struct __attribute__((packed)) _NVT_CM_FULL_DESC {
+    uint32_t InterfaceType;
+    uint32_t BusNumber;
+    uint16_t Version;
+    uint16_t Revision;
+    uint32_t Count;
+    NVT_CM_PARTIAL_DESC Descs[1];
+} NVT_CM_FULL_DESC;
+
+typedef struct __attribute__((packed)) _NVT_CM_RES_LIST {
+    uint32_t Count;
+    NVT_CM_FULL_DESC List[1];
+} NVT_CM_RES_LIST;
+
+static NTSTATUS NvtStart(PDEVICE_OBJECT Dev, PDEVICE_OBJECT Pdo, NVT_DEV_EXT *ext, const NVT_CM_RES_LIST *trans) {
     static const uint32_t halts[] = {
         SM8550_GCC_QUP1_CORE2X_CBCR, SM8550_GCC_QUP1_CORE_CBCR,
         SM8550_GCC_QUP1_M_AHB_CBCR, SM8550_GCC_QUP1_S_AHB_CBCR, SM8550_GCC_QUP1_S4_CBCR
@@ -879,25 +947,83 @@ static NTSTATUS NvtStart(PDEVICE_OBJECT Dev, PDEVICE_OBJECT Pdo, NVT_DEV_EXT *ex
     ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtStart v2.3.0.0: OK dedicated-input-thread + floor10 + per-axis-1Euro-rev-reset + WHLK-mm\r\n");
 
     KeInitializeDpc(&ext->irq_dpc, NvtIrqDpc, Dev);
+    KeInitializeDpc(&ext->spi_dpc, NvtSpiDpc, ext);
     KeInitializeEvent(&ext->input_ev, SynchronizationEvent, FALSE);
+    KeInitializeEvent(&ext->spi_done_ev, SynchronizationEvent, FALSE);
     __atomic_store_n(&ext->stopping, 0, __ATOMIC_RELEASE);
-    {
+
+    /* Connect hardware interrupts from ACPI Translated resources:
+     *   IRQ #0 = TLMM summary (GSIV 0xF0, Shared) -> GPIO 25 touch frame IRQ (NvtIsr)
+     *   IRQ #1 = QUP1 SE4 spi4@0xa90000 (GSIV 0x185, Exclusive) -> Linux spi-geni-qcom.c SE_DMA IRQ (NvtSpiIsr) */
+    status = STATUS_UNSUCCESSFUL;
+    ULONG irq_found = 0U;
+    if (trans && trans->Count >= 1U) {
+        ULONG cnt = trans->List[0].Count;
+        if (cnt > 16U) cnt = 16U;
+        for (ULONG i = 0; i < cnt && irq_found < 2U; i++) {
+            if (trans->List[0].Descs[i].Type != 2U /* CmResourceTypeInterrupt */)
+                continue;
+            const NVT_CM_PARTIAL_DESC *d = &trans->List[0].Descs[i];
+            IO_CONNECT_INTERRUPT_PARAMETERS p;
+            for (size_t k = 0; k < sizeof(p); k++) ((volatile uint8_t *)&p)[k] = 0;
+            p.Version = CONNECT_FULLY_SPECIFIED;
+            p.FullySpecified.PhysicalDeviceObject = Pdo;
+            p.FullySpecified.SynchronizeIrql = (KIRQL)d->u.Interrupt.Level;
+            p.FullySpecified.ShareVector = (d->ShareDisposition == 3U) ? TRUE : FALSE;
+            p.FullySpecified.Vector = d->u.Interrupt.Vector;
+            p.FullySpecified.Irql = (KIRQL)d->u.Interrupt.Level;
+            p.FullySpecified.InterruptMode = (d->Flags & 1U) ? 1U : 0U;
+            p.FullySpecified.ProcessorEnableMask = (KAFFINITY)d->u.Interrupt.Affinity;
+            if (irq_found == 0U) {
+                p.FullySpecified.InterruptObject = &ext->irq_obj;
+                p.FullySpecified.ServiceRoutine = NvtIsr;
+                p.FullySpecified.ServiceContext = Dev;
+                status = IoConnectInterruptEx(&p);
+                if (NT_SUCCESS(status)) ext->irq_conn_ver = CONNECT_FULLY_SPECIFIED;
+            } else {
+                p.FullySpecified.InterruptObject = &ext->spi_irq_obj;
+                p.FullySpecified.ServiceRoutine = NvtSpiIsr;
+                p.FullySpecified.ServiceContext = ext;
+                if (!NT_SUCCESS(IoConnectInterruptEx(&p)))
+                    ext->spi_irq_obj = NULL;
+            }
+            irq_found++;
+        }
+    }
+    if (!ext->irq_obj) {
+        IO_CONNECT_INTERRUPT_PARAMETERS connection;
+        for (size_t k = 0; k < sizeof(connection); k++) ((volatile uint8_t *)&connection)[k] = 0;
+        connection.Version = CONNECT_LINE_BASED;
+        connection.LineBased.PhysicalDeviceObject = Pdo;
+        connection.LineBased.InterruptObject = &ext->irq_obj;
+        connection.LineBased.ServiceRoutine = NvtIsr;
+        connection.LineBased.ServiceContext = Dev;
+        status = IoConnectInterruptEx(&connection);
+        if (NT_SUCCESS(status)) ext->irq_conn_ver = CONNECT_LINE_BASED;
+    }
+
+    ext->spi.irq_ctx = ext;
+    ext->spi.sleep_us = nvt_spi_sleep_us;
+    if (ext->spi_irq_obj) {
+        ext->spi.irq_arm = nvt_spi_irq_arm;
+        ext->spi.irq_wait = nvt_spi_irq_wait;
+        geni_spi_set_irq_mode(&ext->spi, 1);
+        ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log",
+            "NvtStart v2.4.0.0: QUP1 SE4 GIC_SPI 357 CONNECTED (Linux 1:1 spi-geni-qcom SE_DMA IRQ mode, zero CPU spin)\r\n");
+    } else {
+        geni_spi_set_irq_mode(&ext->spi, 0);
+        ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log",
+            "NvtStart v2.4.0.0: QUP1 SE4 IRQ absent in ACPI -> sleep+poll fallback (update UEFI for 100% IRQ SE_DMA)\r\n");
+    }
+
+    if (NT_SUCCESS(status)) {
         HANDLE ith = NULL;
         NTSTATUS ist = PsCreateSystemThread(&ith, 0x001FFFFFUL, NULL, NULL, NULL, NvtInputThread, ext);
         if (!NT_SUCCESS(ist) || !ith)
             return STATUS_INSUFFICIENT_RESOURCES;
         (void)ObReferenceObjectByHandle(ith, 0x001FFFFFUL, NULL, KernelMode, &ext->input_thread, NULL);
         ZwClose(ith);
-    }
 
-    IO_CONNECT_INTERRUPT_PARAMETERS connection = {0};
-    connection.Version = CONNECT_LINE_BASED;
-    connection.LineBased.PhysicalDeviceObject = Pdo;
-    connection.LineBased.InterruptObject = &ext->irq_obj;
-    connection.LineBased.ServiceRoutine = NvtIsr;
-    connection.LineBased.ServiceContext = Dev;
-    status = IoConnectInterruptEx(&connection);
-    if (NT_SUCCESS(status)) {
         uint32_t stray_pin = 0xFFFFFFFFU, stray_cfg = 0U;
         uint32_t stray_cnt = sm8550_tlmm_mask_stray_irqs(ext->tlmm_va, &stray_pin, &stray_cfg);
         if (stray_cnt > 0U) {
@@ -938,7 +1064,7 @@ static VOID NvtStop(NVT_DEV_EXT *ext) {
     hid_stop_reads(&ext->read, STATUS_DEVICE_NOT_READY);
     if (ext->irq_obj) {
         sm8550_gpio_intr_arm(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ, 1, FALSE);
-        IO_DISCONNECT_INTERRUPT_PARAMETERS connection = { CONNECT_LINE_BASED, { ext->irq_obj } };
+        IO_DISCONNECT_INTERRUPT_PARAMETERS connection = { ext->irq_conn_ver ? ext->irq_conn_ver : CONNECT_LINE_BASED, { ext->irq_obj } };
         IoDisconnectInterruptEx(&connection);
         ext->irq_obj = NULL;
     }
@@ -950,6 +1076,14 @@ static VOID NvtStop(NVT_DEV_EXT *ext) {
         ObDereferenceObject(ext->input_thread);
         ext->input_thread = NULL;
     }
+    if (ext->spi_irq_obj) {
+        geni_spi_set_irq_mode(&ext->spi, 0);
+        IO_DISCONNECT_INTERRUPT_PARAMETERS sconn = { CONNECT_FULLY_SPECIFIED, { ext->spi_irq_obj } };
+        IoDisconnectInterruptEx(&sconn);
+        ext->spi_irq_obj = NULL;
+    }
+    KeRemoveQueueDpc(&ext->spi_dpc);
+    KeFlushQueuedDpcs();
     if (ext->core) { ExFreePoolWithTag(ext->core, 0x54564E57U); ext->core = NULL; }
     if (ext->scratch_buf) { ExFreePoolWithTag(ext->scratch_buf, 0x53564E57U); ext->scratch_buf = NULL; }
     if (ext->rx_buf) { ExFreePoolWithTag(ext->rx_buf, 0x52564E57U); ext->rx_buf = NULL; }
@@ -972,11 +1106,12 @@ static NTSTATUS NvtPnp(PDEVICE_OBJECT Dev, PIRP Irp) {
     UCHAR minor = IoGetCurrentIrpStackLocation(Irp)->MinorFunction;
 
     if (minor == IRP_MN_START_DEVICE) {
+        const NVT_CM_RES_LIST *trans = (const NVT_CM_RES_LIST *)IoGetCurrentIrpStackLocation(Irp)->Parameters.Others.Argument2;
         NTSTATUS status = Irp->IoStatus.Status;
         if (IoForwardIrpSynchronously(h->NextDeviceObject, Irp)) {
             status = Irp->IoStatus.Status;
             if (NT_SUCCESS(status))
-                status = NvtStart(Dev, h->PhysicalDeviceObject, ext);
+                status = NvtStart(Dev, h->PhysicalDeviceObject, ext, trans);
         } else {
             status = STATUS_INSUFFICIENT_RESOURCES;
         }
