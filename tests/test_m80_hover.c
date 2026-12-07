@@ -64,5 +64,24 @@ int main(void) {
         if (position < 0 || (previous >= 0 && (position < previous || position-previous > 3))) return 18;
         previous = position;
     }
+    /* Coupled finger peaks from the no-pen report. The decoder accepts
+     * their shape, but only recent BLE input permits an in-range report. */
+    uint8_t noise[5417] = {0};
+    noise[257 + 0x38] = 0x1d;
+    const int peaks[][2] = {{447,423}, {857,857}};
+    history = (struct m80_axis_history){0};
+    for (int i = 0; i < 2; ++i) {
+        noise[vertical] = (uint8_t)peaks[i][0];
+        noise[vertical + 1] = (uint8_t)(peaks[i][0] >> 8);
+        noise[horizontal] = (uint8_t)peaks[i][1];
+        noise[horizontal + 1] = (uint8_t)(peaks[i][1] >> 8);
+        if (!m80_hover(noise, sizeof noise, 0, &x, &y, signal)) return 19;
+        if (m80_track_pen(&history, noise, sizeof noise, 0, 0, 100, 1000, &x, &y, signal)) return 20;
+    }
+    if (!m80_track_pen(&history, noise, sizeof noise, 0, 350, 349, 1000, &x, &y, signal)) return 21;
+    if (m80_track_pen(&history, noise, sizeof noise, 1, 350, 350, 1000, &x, &y, signal) || history.valid) return 22;
+    /* A single axis after reconnection cannot reuse the pre-disconnect Y. */
+    noise[vertical] = noise[vertical + 1] = 0;
+    if (m80_track_pen(&history, noise, sizeof noise, 0, 601, 351, 1000, &x, &y, signal)) return 23;
     return 0;
 }

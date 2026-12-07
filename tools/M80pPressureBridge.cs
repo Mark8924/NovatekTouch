@@ -46,6 +46,7 @@ class ProbePressure {
                 var buffer = new byte[len];
                 var deadline = Task.Delay(destination == null ? 120000 : -1);
                 int lastPressure = -1;
+                bool taggedZero = true;
                 var refresh = System.Diagnostics.Stopwatch.StartNew();
                 int count = 0, maximum = 0;
                 int contacts = 0;
@@ -66,8 +67,16 @@ class ProbePressure {
                     int pressure = buffer[1] | buffer[2] << 8;
                     if (pressure > 8191) continue;
                     if (destination != null) {
-                        if (pressure != lastPressure || (pressure != 0 && refresh.ElapsedMilliseconds >= 50)) {
-                            SendPressure(destination, pressure);
+                        if (pressure != lastPressure || (refresh.ElapsedMilliseconds >= 50 && (pressure != 0 || taggedZero))) {
+                            if (pressure == 0 && taggedZero) {
+                                // Feature 6 reserves 0 for shutdown. Mark an actual BLE hover sample.
+                                try { SendPressure(destination, 0x2000); }
+                                catch (Win32Exception) {
+                                    // Drivers before 2.3.0.13 accept only 13-bit pressures.
+                                    SendPressure(destination, 0);
+                                    taggedZero = false;
+                                }
+                            } else { SendPressure(destination, pressure); }
                             lastPressure = pressure;
                             refresh.Restart();
                         }

@@ -170,3 +170,16 @@ static int m80_merge_axes(struct m80_axis_history *h, unsigned mask, uint16_t *x
     *y = h->output_y;
     return 1;
 }
+
+/* Only a real BLE report 5 may renew this deadline. Finger coupling can
+ * produce two convincing peaks even when there is no pen on the tablet. */
+static int m80_track_pen(struct m80_axis_history *h, const uint8_t *frame,
+                         size_t len, int in_range, uint64_t deadline, uint64_t now,
+                         uint64_t hz, uint16_t *x, uint16_t *y, int signal[2]) {
+    if (now >= deadline) {
+        h->valid = 0;
+        return 0;
+    }
+    unsigned axes = m80_axes(frame, len, in_range, x, y, signal);
+    return m80_merge_axes(h, axes, x, y, now, hz * 24 / 1000);
+}

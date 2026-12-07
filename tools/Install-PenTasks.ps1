@@ -19,7 +19,13 @@ if ($Pressure) {
     New-Item -ItemType Directory -Force "$dir\tools", "$dir\out" | Out-Null
     $binary = "$out\M80pPressureBridge.exe"
     $target = "$dir\out\M80pPressureBridge.exe"
-    if (!(Test-Path $target) -or (Get-FileHash $target).Hash -ne (Get-FileHash $binary).Hash) { Copy-Item $binary $target -Force }
+    $hash = (Get-FileHash $binary).Hash
+    if (!(Test-Path $target) -or (Get-FileHash $target).Hash -ne $hash) {
+        $task = Get-ScheduledTask -TaskName 'Sheng M80p Pressure Bridge' -ErrorAction SilentlyContinue
+        if ($task.State -eq 'Running') { $task | Stop-ScheduledTask }
+        Get-Process M80pPressureBridge -ErrorAction SilentlyContinue | Where-Object Path -eq $target | Stop-Process -Force
+        Copy-Item $binary $target -Force
+    }
     Copy-Item "$PSScriptRoot\Start-PenBridge.ps1" "$dir\tools" -Force
     Install-Task 'Sheng M80p Pressure Bridge' "$dir\tools\Start-PenBridge.ps1" '-Watch'
 }

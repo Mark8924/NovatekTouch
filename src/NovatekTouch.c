@@ -169,6 +169,7 @@ typedef struct _NVT_DEV_EXT {
     int            pen_in_range;
     struct m80_axis_history pen_axes;
     uint64_t       pressure_sample;
+    uint64_t       pen_report_deadline;
     uint64_t       barrel_deadline;
     int            pen_contact_seen;
     int            pen_frame_seen;
@@ -512,15 +513,16 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
     if (dtype == 0x1DU) {
         uint16_t x = ext->pen_x, y = ext->pen_y;
         int signal[2] = {0};
-        unsigned axes = m80_axes(ext->frame_buf, frame_len, ext->pen_in_range, &x, &y, signal);
         LARGE_INTEGER freq;
+        uint64_t deadline = __atomic_load_n(&ext->pen_report_deadline, __ATOMIC_ACQUIRE);
         uint64_t now = (uint64_t)KeQueryPerformanceCounter(&freq).QuadPart;
-        int active = m80_merge_axes(&ext->pen_axes, axes, &x, &y, now, (uint64_t)freq.QuadPart * 24 / 1000);
+        int active = m80_track_pen(&ext->pen_axes, ext->frame_buf, frame_len, ext->pen_in_range,
+                                   deadline, now, (uint64_t)freq.QuadPart, &x, &y, signal);
         if (!ext->pen_frame_seen) {
             ext->pen_frame_seen = 1;
             ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "M80p: first stylus frame\r\n");
         }
-        ext->finger_frames_after_pen = 0;
+        if (active) ext->finger_frames_after_pen = 0;
         enum hover_result result = NvtReportHover(ext, active, x, y);
         int strength = signal[0] < signal[1] ? signal[0] : signal[1];
         unsigned count = ++ext->pen_diag_count;
@@ -841,6 +843,8 @@ static VOID NvtProcessPending(NVT_DEV_EXT *ext) {
         __atomic_load_n(&ext->in_d3, __ATOMIC_ACQUIRE)) {
         NvtReleaseAllContacts(ext);
         ext->pen_axes.valid = 0;
+        __atomic_store_n(&ext->pen_report_deadline, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&ext->pressure_sample, 0, __ATOMIC_RELEASE);
         NvtReportHover(ext, 0, ext->pen_x, ext->pen_y);
         if (__atomic_load_n(&ext->in_d3, __ATOMIC_ACQUIRE))
             return;
@@ -857,9 +861,21 @@ static VOID NvtProcessPending(NVT_DEV_EXT *ext) {
 static VOID NTAPI NvtInputThread(PVOID Context) {
     NVT_DEV_EXT *ext = (NVT_DEV_EXT *)Context;
     while (__atomic_load_n(&ext->stopping, __ATOMIC_ACQUIRE) == 0) {
-        (void)KeWaitForSingleObject(&ext->input_ev, Executive, KernelMode, FALSE, NULL);
+        /* A disconnected pen can leave the chip completely silent. Retry
+         * the range-out until HID supplies a read, even without another IRQ. */
+        LARGE_INTEGER interval;
+        interval.QuadPart = -500000LL; /* 50 ms, only while HID is in range */
+        (void)KeWaitForSingleObject(&ext->input_ev, Executive, KernelMode, FALSE,
+                                    ext->pen_in_range ? &interval : NULL);
         if (__atomic_load_n(&ext->stopping, __ATOMIC_ACQUIRE) != 0)
             break;
+        if (ext->pen_in_range) {
+            uint64_t deadline = __atomic_load_n(&ext->pen_report_deadline, __ATOMIC_ACQUIRE);
+            if ((uint64_t)KeQueryPerformanceCounter(NULL).QuadPart >= deadline) {
+                ext->pen_axes.valid = 0;
+                NvtReportHover(ext, 0, ext->pen_x, ext->pen_y);
+            }
+        }
         while (__atomic_load_n(&ext->stopping, __ATOMIC_ACQUIRE) == 0 &&
                (__atomic_load_n(&ext->work_pending, __ATOMIC_ACQUIRE) ||
                 __atomic_load_n(&ext->release_pending, __ATOMIC_ACQUIRE) ||
@@ -964,9 +980,15 @@ static NTSTATUS NvtInternalIoctl(PDEVICE_OBJECT Dev, PIRP Irp) {
         HID_XFER_PACKET *packet = (HID_XFER_PACKET *)Irp->UserBuffer;
         if (packet->reportId == 6 && packet->reportBuffer && packet->reportBufferLen == 3) {
             unsigned p = packet->reportBuffer[1] | ((unsigned)packet->reportBuffer[2] << 8);
-            if (p <= 8191) {
-                uint64_t now = (uint64_t)KeQueryPerformanceCounter(NULL).QuadPart;
+            /* 0 clears the bridge on startup/exit. 0x2000 denotes a real
+             * zero-pressure BLE sample, which also permits tip-up hover. */
+            if (p <= 0x2000U) {
+                LARGE_INTEGER freq;
+                uint64_t now = (uint64_t)KeQueryPerformanceCounter(&freq).QuadPart;
+                uint64_t deadline = p ? now + (uint64_t)freq.QuadPart / 4U : 0;
+                if (p == 0x2000U) p = 0;
                 __atomic_store_n(&ext->pressure_sample, p ? (now << 16) | p : 0, __ATOMIC_RELEASE);
+                __atomic_store_n(&ext->pen_report_deadline, deadline, __ATOMIC_RELEASE);
                 st = STATUS_SUCCESS; info = 3;
             }
         } else if (packet->reportId == 7 && packet->reportBuffer && packet->reportBufferLen == 3 &&
@@ -1050,7 +1072,7 @@ static NTSTATUS NvtStart(PDEVICE_OBJECT Dev, PDEVICE_OBJECT Pdo, NVT_DEV_EXT *ex
         ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtStart: FAIL load_firmware\r\n");
         return status;
     }
-    ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtStart v2.3.0.12: OK\r\n");
+    ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtStart v2.3.0.13: OK\r\n");
     NvtLogPenMode(&ext->chip);
 
     KeInitializeDpc(&ext->irq_dpc, NvtIrqDpc, Dev);
