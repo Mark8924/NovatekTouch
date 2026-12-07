@@ -22,24 +22,19 @@ try {
         $pending = $lines[-1]
         for ($i = 0; $i -lt $lines.Count - 1; $i++) {
             if ($lines[$i] -notmatch '^\[PEN\] valid=(\d+) iout=(\d+) vout=(\d+) soc=(\d+) hall3=(\d+) hall4=(\d+) ss=(\d+) err=(\d+)\s*$') { continue }
-            $dock = 'Unknown'
-            if (([int]$Matches[1] -band 24) -eq 24) {
-                switch ("$($Matches[5])/$($Matches[6])") {
-                    '0/1' { $dock = 'Attached' }
-                    '1/1' { $dock = 'Detached' }
-                }
-            }
+            $valid = [int]$Matches[1]
+            $dock = Get-PenPlacement $valid $Matches[5] $Matches[6] $Matches[8]
             if ($dock -eq $previous) { $count++ } else { $count = 1 }
             $previous = $dock
-            $valid = [int]$Matches[1]
-            if (Test-PenOffset $valid $Matches[5] $Matches[6] $Matches[8]) {
+            $confirmedOffset = Test-PenPlacementDelay $placement $clock.ElapsedMilliseconds ($dock -eq 'Offset')
+            if ($dock -eq 'Offset') {
+                $poweredSamples = 0
                 $result.Dock = 'Unknown'; $result.Charge = 'Unknown'; $result.BatteryPercent = $null
-                if (Test-PenPlacementDelay $placement $clock.ElapsedMilliseconds $true) {
+                if ($confirmedOffset) {
                     $result.Dock = 'Offset'; $result.Charge = 'CheckPlacement'
                 }
                 continue
             }
-            $coilOff = ($valid -band 3) -eq 3 -and [long]$Matches[2] -eq 0 -and [long]$Matches[3] -eq 0
             $soc = [long]$Matches[4]
             $powerValid = ($valid -band 95) -eq 95 -and $dock -eq 'Attached' -and [long]$Matches[8] -eq 0
             if ($powerValid -and $soc -lt 100 -and [long]$Matches[2] -gt 0 -and [long]$Matches[3] -gt 0) {
@@ -75,8 +70,6 @@ try {
                 $result.BatteryPercent = $bleLevel
                 if ($bleLevel -eq 100) { $result.Charge = 'Full' }
             }
-            $suspect = $coilOff -and $null -ne $result.BatteryPercent -and $result.BatteryPercent -lt 100
-            if (Test-PenPlacementDelay $placement $clock.ElapsedMilliseconds $suspect) { $result.Charge = 'CheckPlacement' }
         }
         if ($result.Charge -ne 'Unknown') { break }
         Start-Sleep -Milliseconds 200

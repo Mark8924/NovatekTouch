@@ -123,12 +123,10 @@ function Publish-Move($move) {
 function Read-Sample([string]$line) {
     if ($line -notmatch '^\[PEN\] valid=(\d+) iout=(\d+) vout=(\d+) soc=(\d+) hall3=(\d+) hall4=(\d+) ss=(\d+) err=(\d+)\s*$') { return }
     $valid = [int]$Matches[1]
-    $offsetPen = Test-PenOffset $valid $Matches[5] $Matches[6] $Matches[8]
+    $dock = Get-PenPlacement $valid $Matches[5] $Matches[6] $Matches[8]
+    $offsetPen = $dock -eq 'Offset'
     $coilOff = ($valid -band 3) -eq 3 -and [long]$Matches[2] -eq 0 -and [long]$Matches[3] -eq 0
-    $dock = if (($valid -band 24) -eq 24 -and $Matches[6] -eq '1') {
-        switch ($Matches[5]) { '0' { 'Attached' } '1' { 'Detached' } }
-    }
-    if ($offsetPen) { $dock = 'Offset' }
+    if ($dock -eq 'Unknown') { $dock = $null }
     $changed = $dock -ne $candidate
     if ($dock -and !$changed) { $script:count++ } else { $script:candidate = $dock; $script:count = 1 }
     $level = $null
@@ -139,6 +137,7 @@ function Read-Sample([string]$line) {
     }
     if ($null -ne $level -and $level -lt 100 -and ($valid -band 3) -eq 3 -and [long]$Matches[2] -gt 0 -and [long]$Matches[3] -gt 0) { $script:powered++ } else { $script:powered = 0 }
     if ($changed) {
+        if ($pending -and $pending.Dock -eq 'Attached' -and $dock -ne 'Attached') { $script:pending = $null }
         Stop-BatteryRead
         $script:bleLevel = $null
         $script:nextLevelCheck = $clock.ElapsedMilliseconds + 4000
@@ -172,9 +171,8 @@ function Read-Sample([string]$line) {
         $script:nextLevelCheck = $now + 15000
         Start-BatteryRead
     }
-    $suspect = $offsetPen -or ($attachedIdle -and $null -ne $known -and $known -lt 100)
-    $null = Test-PenPlacementDelay $placement $now $suspect
-    $script:placementInfo = if ($suspect) { @{Level=$known;Offset=$offsetPen} }
+    $null = Test-PenPlacementDelay $placement $now $offsetPen
+    $script:placementInfo = if ($offsetPen) { @{Level=$known} }
     Publish-PlacementIfReady
 }
 
@@ -189,7 +187,7 @@ function Publish-PlacementIfReady {
         $detail = "$battery · 请调整笔的位置，对准充电区"
         if ($ReplayFile) { "$title | $detail" } else { Send-PenToast $title $detail -LongBanner }
         $script:placementReported = $true
-        if ($placementInfo.Offset) { $script:stable = 'Offset' }
+        $script:stable = 'Offset'
     }
 }
 
