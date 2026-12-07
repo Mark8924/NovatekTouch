@@ -1,0 +1,13 @@
+$ErrorActionPreference = 'Stop'
+$out = Join-Path (Split-Path $PSScriptRoot) 'out'
+New-Item -ItemType Directory -Force $out | Out-Null
+$fw = "$env:windir\Microsoft.NET\FrameworkArm64\v4.0.30319"
+$meta = "$env:windir\System32\WinMetadata"
+& "$fw\csc.exe" /nologo "/out:$out\M80pPressureBridge.exe" "$PSScriptRoot\M80pPressureBridge.cs"
+if ($LASTEXITCODE) { throw 'Pressure bridge build failed' }
+& "$fw\csc.exe" /nologo /reference:System.Windows.Forms.dll "/out:$out\M80pPenButtons.exe" "$PSScriptRoot\pen-buttons\M80pPenButtons.cs"
+if ($LASTEXITCODE) { throw 'Pen button bridge build failed' }
+& "$fw\csc.exe" /nologo /codepage:65001 /reference:System.Windows.Forms.dll "/out:$out\FindFocusPen.exe" "/r:$fw\System.Runtime.dll" "/r:$fw\System.Runtime.InteropServices.WindowsRuntime.dll" "/r:$fw\System.Runtime.WindowsRuntime.dll" "/r:$meta\Windows.Foundation.winmd" "/r:$meta\Windows.Devices.winmd" "$PSScriptRoot\FindFocusPen.cs"
+if ($LASTEXITCODE) { throw 'BLE pairing helper build failed' }
+& "$fw\csc.exe" /nologo "/out:$out\ReadPenBattery.exe" "/r:$fw\System.Runtime.dll" "/r:$fw\System.Runtime.InteropServices.WindowsRuntime.dll" "/r:$fw\System.Runtime.WindowsRuntime.dll" "/r:$meta\Windows.Foundation.winmd" "/r:$meta\Windows.Devices.winmd" "/r:$meta\Windows.Storage.winmd" "$PSScriptRoot\pen-dock\ReadPenBattery.cs"
+if ($LASTEXITCODE) { throw 'Pen battery helper build failed' }

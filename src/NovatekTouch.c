@@ -21,6 +21,7 @@
 #include "TouchBoard.h"
 #include "NvtProtocol.h"
 #include "NvtTouchCore.h"
+#include "M80pHover.h"
 
 #ifndef NVT_VERBOSE_LOG
 #define NVT_VERBOSE_LOG 0
@@ -41,6 +42,9 @@
 #define NVT_REPORT_ID_PTP_THQA  0x07U
 #define NVT_REPORT_ID_PTP_MODE  0x08U
 #define NVT_REPORT_ID_MOUSE     0x09U
+#define NVT_REPORT_ID_PEN       0x0AU
+#define NVT_REPORT_ID_PRESSURE  0x0BU
+#define NVT_REPORT_ID_BARREL    0x0CU
 #define IO_KEYBOARD_INCREMENT   6
 #define NVT_MAX_REPORT_CONTACTS 10U
 #define NVT_PTP_MAX_CONTACTS    5U
@@ -270,7 +274,24 @@ static const uint8_t g_NvtHidReportDesc[] = {
     0x75, 0x08, 0x95, 0x01,
     0x81, 0x06,             /*     Input (Data,Var,Rel) */
     0xC0,
-    0xC0
+    0xC0,
+
+    /* Collection 5: M80p pen */
+    0x05,0x0D, 0x09,0x02, 0xA1,0x01, 0x85,NVT_REPORT_ID_PEN,
+    0x09,0x20, 0xA1,0x00, /* Physical Stylus */
+    0x09,0x42, 0x09,0x32, 0x09,0x44, /* Tip Switch, In Range, Barrel Switch */
+    0x15,0, 0x25,1, 0x35,0, 0x45,1, 0x75,1, 0x95,3, 0x81,2,
+    0x75,5, 0x95,1, 0x81,3,
+    0x05,1, 0x55,0x0E, 0x65,0x11, 0x75,16, 0x95,1,
+    0x09,0x30, 0x26,0x0F,0x77, 0x46,0x4B,0x0A, 0x81,2,
+    0x09,0x31, 0x26,0x5F,0x4F, 0x46,0xDD,0x06, 0x81,2,
+    0x05,0x0D, 0x09,0x30, 0x55,0, 0x65,0, 0x26,0xFF,0x1F, 0x46,0xFF,0x1F, 0x81,2,
+    0xC0,0xC0,
+    /* Collection 6: private pressure and barrel input from the BLE bridges.
+     * Explicit Logical/Physical Max 0x7FFF covers the 0x2000 zero-pressure sentinel. */
+    0x06,0,0xFF, 0x09,1, 0xA1,1, 0x15,0, 0x26,0xFF,0x7F, 0x35,0, 0x46,0xFF,0x7F,
+    0x85,NVT_REPORT_ID_PRESSURE, 0x09,2, 0x75,16, 0x95,1, 0xB1,2,
+    0x85,NVT_REPORT_ID_BARREL, 0x09,3, 0x75,16, 0x95,1, 0xB1,2, 0xC0
 };
 
 static const HID_DESCRIPTOR g_NvtHidDesc = {
@@ -307,6 +328,21 @@ typedef struct _NVT_DEV_EXT {
     int16_t       *matrix_buf;
     unsigned       last_counter;
     unsigned       diag_frames;
+    int            pen_in_range;
+    struct m80_axis_history pen_axes;
+    uint64_t       pressure_sample;
+    uint64_t       pen_report_deadline;
+    uint64_t       barrel_deadline;
+    int            pen_contact_seen;
+    int            pen_frame_seen;
+    unsigned       pen_diag_count, pen_diag_reasons;
+    int            next_signal_level;
+    int            pen_hover_seen;
+    unsigned       finger_frames_after_pen;
+    uint16_t       pen_x, pen_y;
+    uint16_t       down_x, down_y;
+    uint64_t       down_time;
+    int            tip_state; /* 0 up, 1 pending tap/hold, 2 moving */
     int            prev_count;
     NVT_HID_CONTACT prev_contacts[NVT_MAX_REPORT_CONTACTS];
     PCALLBACK_OBJECT panel_cb_obj;
@@ -574,7 +610,7 @@ static VOID NvtReleaseAllContacts(NVT_DEV_EXT *ext);
 static VOID NvtLogModeTransition(LONG mode) {
     ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log",
                  mode == NVT_EMIT_PTP_TOUCHPAD
-                     ? "PanelState: mode -> 12.4in PTP_Touchpad (Second-screen-only)\r\n"
+                     ? "PanelState: mode -> Precision Touchpad + absolute pen (Second-screen-only)\r\n"
                      : (mode == NVT_EMIT_TOUCHSCREEN
                             ? "PanelState: mode -> Touchscreen\r\n"
                             : "PanelState: mode -> Suppressed (display off)\r\n"));
@@ -587,6 +623,75 @@ static VOID NvtSyncEmitMode(NVT_DEV_EXT *ext) {
         ext->active_emit_mode = desired_mode;
         NvtLogModeTransition(desired_mode);
     }
+}
+
+static void NvtLogPenMode(const struct nvt_chip *chip) {
+    char line[80];
+    size_t pos = 0;
+    nvt_append_str(line, &pos, sizeof(line), "M80p scan stage=");
+    nvt_append_i32(line, &pos, sizeof(line), (int)chip->pen_stage);
+    nvt_append_str(line, &pos, sizeof(line), " rc=");
+    nvt_append_i32(line, &pos, sizeof(line), chip->pen_rc);
+    nvt_append_str(line, &pos, sizeof(line), "\r\n");
+    line[pos] = 0;
+    ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", line);
+}
+
+enum hover_result { HOVER_BELOW_GATE, HOVER_NO_READ, HOVER_SHORT_READ, HOVER_SENT };
+
+static enum hover_result NvtReportHover(NVT_DEV_EXT *ext, int active, uint16_t x, uint16_t y) {
+    if (!active && !ext->pen_in_range) return HOVER_BELOW_GATE;
+    PIRP irp = hid_take_read(&ext->read, FALSE);
+    if (!irp) return HOVER_NO_READ;
+    uint64_t sample = __atomic_load_n(&ext->pressure_sample, __ATOMIC_ACQUIRE);
+    uint16_t pressure = 0;
+    uint64_t sample_time = 0, ticks_per_second = 0;
+    if (active && sample) {
+        LARGE_INTEGER frequency;
+        uint64_t now = (uint64_t)KeQueryPerformanceCounter(&frequency).QuadPart;
+        sample_time = now;
+        ticks_per_second = (uint64_t)frequency.QuadPart;
+        /* Store the low 48 counter bits; unsigned modular age handles wrap. */
+        uint64_t age = (now - (sample >> 16)) & 0xffffffffffffULL;
+        if (age < (uint64_t)frequency.QuadPart / 5U) pressure = (uint16_t)sample;
+    }
+    ULONG len = IoGetCurrentIrpStackLocation(irp)->Parameters.DeviceIoControl.OutputBufferLength;
+    if (!irp->UserBuffer || len < 8U) {
+        hid_complete_irp(irp, STATUS_BUFFER_TOO_SMALL, 0);
+        return HOVER_SHORT_READ;
+    }
+    if (pressure && !ext->tip_state) {
+        ext->tip_state = 1;
+        ext->down_x = x;
+        ext->down_y = y;
+        ext->down_time = sample_time;
+    }
+    uint16_t out_x = x, out_y = y;
+    if (ext->tip_state == 1) {
+        int dx = (int)x - ext->down_x, dy = (int)y - ext->down_y;
+        /* Keep a resting tip stable. A stroke started promptly gets a smaller
+         * breakout distance. After breakout all samples pass through. */
+        int radius = sample_time - ext->down_time < ticks_per_second / 10U ? 96 : 192;
+        if (!pressure || (dx >= -radius && dx <= radius && dy >= -radius && dy <= radius)) {
+            out_x = ext->down_x;
+            out_y = ext->down_y;
+        } else { ext->tip_state = 2; }
+    }
+    if (!pressure) ext->tip_state = 0;
+    uint8_t flags = active ? (pressure ? 3 : 2) : 0;
+    uint64_t deadline = __atomic_load_n(&ext->barrel_deadline, __ATOMIC_ACQUIRE);
+    if (active && deadline && (uint64_t)KeQueryPerformanceCounter(NULL).QuadPart < deadline) flags |= 4;
+    uint8_t report[] = {NVT_REPORT_ID_PEN, flags, (uint8_t)out_x, (uint8_t)(out_x >> 8), (uint8_t)out_y, (uint8_t)(out_y >> 8), (uint8_t)pressure, (uint8_t)(pressure >> 8)};
+    for (size_t i = 0; i < sizeof(report); ++i) ((uint8_t *)irp->UserBuffer)[i] = report[i];
+    ext->pen_in_range = active;
+    ext->pen_x = x;
+    ext->pen_y = y;
+    hid_complete_irp(irp, STATUS_SUCCESS, sizeof(report));
+    if (pressure && !ext->pen_contact_seen) {
+        ext->pen_contact_seen = 1;
+        ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "M80p: first HID tip down with pressure delivered\r\n");
+    }
+    return HOVER_SENT;
 }
 
 static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
@@ -617,27 +722,103 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
     }
     unsigned cnt = nvt_peek_counter(peek);
     if (cnt == ext->last_counter) return;
-    if (nvt_read_frame(&ext->chip, ext->frame_buf) != 0) {
+    /* The two tip planes end at this byte. Skip unused ring and mutual data
+     * on pen frames; when no BLE pen is active and we are not in range, skip
+     * the tip-plane SPI DMA read altogether so finger-only scans have zero extra overhead. */
+    size_t frame_len = NVT_THP_FRAME_LEN;
+    int read_status;
+    if (peek[0x38] == 0x1d) {
+        if (ext->pen_frame_seen && !ext->pen_in_range) {
+            uint64_t deadline = __atomic_load_n(&ext->pen_report_deadline, __ATOMIC_ACQUIRE);
+            if (!deadline || (uint64_t)KeQueryPerformanceCounter(NULL).QuadPart >= deadline) {
+                ext->consec_err = 0U;
+                ext->last_counter = cnt;
+                __atomic_fetch_add(&ext->frame_count, 1U, __ATOMIC_RELAXED);
+                return;
+            }
+        }
+        frame_len = NVT_THP_HEADER_LEN + 0x40 + 36 + 1920;
+        read_status = nvt_read(&ext->chip, ext->chip.map->event_buf + NVT_THP_HEADER_LEN - 1,
+                               ext->frame_buf + NVT_THP_HEADER_LEN, frame_len - NVT_THP_HEADER_LEN);
+    } else {
+        read_status = nvt_read_frame(&ext->chip, ext->frame_buf);
+    }
+    if (read_status != 0) {
         __atomic_fetch_add(&ext->spi_err_count, 1U, __ATOMIC_RELAXED);
         return;
     }
     if (!nvt_frame_header_valid(ext->frame_buf)) return;
+    /* The chip may have switched from a 0x1d pen frame to a finger frame during the
+     * short read; immediately fetch the full matrix so the finger frame is never dropped. */
+    if (frame_len < NVT_THP_FRAME_LEN && ext->frame_buf[NVT_THP_HEADER_LEN + 0x38] != 0x1d) {
+        frame_len = NVT_THP_FRAME_LEN;
+        if (nvt_read_frame(&ext->chip, ext->frame_buf) != 0) {
+            __atomic_fetch_add(&ext->spi_err_count, 1U, __ATOMIC_RELAXED);
+            return;
+        }
+        if (!nvt_frame_header_valid(ext->frame_buf)) return;
+    }
     ext->consec_err = 0U;
-    ext->last_counter = cnt;
+    /* The producer can advance between the peek and the full SPI read. */
+    unsigned frame_counter = nvt_frame_counter(ext->frame_buf);
+    if (frame_counter == ext->last_counter) return;
+    ext->last_counter = frame_counter;
     __atomic_fetch_add(&ext->frame_count, 1U, __ATOMIC_RELAXED);
 
-    /* Match xiaomi-sheng-thp: drop non-2/4 frames and 0x1d stylus-header frames */
     unsigned ftype = nvt_frame_type(ext->frame_buf);
     unsigned dtype = ext->frame_buf[NVT_THP_HEADER_LEN + 0x38U];
-    if (ftype != 2U && ftype != 4U) return;
+    NvtSyncEmitMode(ext);
     if (dtype == 0x1DU) {
-#if NVT_VERBOSE_LOG
-        if (ext->diag_frames < 30U) {
-            ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "DROP dt=0x1d stylus frame\r\n");
-            ext->diag_frames++;
+        /* Pen coordinates stay absolute even when fingers drive the touchpad. */
+        if (ext->active_emit_mode == NVT_EMIT_SUPPRESSED) return;
+        uint16_t x = ext->pen_x, y = ext->pen_y;
+        int signal[2] = {0};
+        LARGE_INTEGER freq;
+        uint64_t deadline = __atomic_load_n(&ext->pen_report_deadline, __ATOMIC_ACQUIRE);
+        uint64_t now = (uint64_t)KeQueryPerformanceCounter(&freq).QuadPart;
+        int active = m80_track_pen(&ext->pen_axes, ext->frame_buf, frame_len, ext->pen_in_range,
+                                   deadline, now, (uint64_t)freq.QuadPart, &x, &y, signal);
+        if (!ext->pen_frame_seen) {
+            ext->pen_frame_seen = 1;
+            ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "M80p: first stylus frame\r\n");
         }
+        if (active) ext->finger_frames_after_pen = 0;
+        enum hover_result result = NvtReportHover(ext, active, x, y);
+#if NVT_VERBOSE_LOG
+        int strength = signal[0] < signal[1] ? signal[0] : signal[1];
+        unsigned count = ++ext->pen_diag_count;
+        if (strength >= ext->next_signal_level || !(ext->pen_diag_reasons & (1U << result)) ||
+            (count && !(count & (count - 1)))) {
+            static const char *const reason[] = {"gate", "no-read", "short-read", "sent"};
+            char line[128];
+            size_t pos = 0;
+            if (strength >= ext->next_signal_level) ext->next_signal_level = 2 * strength + 1;
+            ext->pen_diag_reasons |= 1U << result;
+            nvt_append_str(line, &pos, sizeof(line), "M80p diag frames=");
+            nvt_append_i32(line, &pos, sizeof(line), (int)(count & 0x7fffffffU));
+            nvt_append_str(line, &pos, sizeof(line), " tip40/60=");
+            nvt_append_i32(line, &pos, sizeof(line), signal[0]);
+            nvt_append_str(line, &pos, sizeof(line), "/");
+            nvt_append_i32(line, &pos, sizeof(line), signal[1]);
+            nvt_append_str(line, &pos, sizeof(line), active ? " active " : " idle ");
+            nvt_append_str(line, &pos, sizeof(line), reason[result]);
+            nvt_append_str(line, &pos, sizeof(line), "\r\n");
+            line[pos] = 0;
+            ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", line);
+        }
+#else
+        (void)result;
 #endif
+        if (ext->pen_in_range && !ext->pen_hover_seen) {
+            ext->pen_hover_seen = 1;
+            ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "M80p: first HID hover report delivered\r\n");
+        }
         return;
+    }
+    if (ftype != 2U && ftype != 4U) return;
+    if (ext->pen_in_range && ++ext->finger_frames_after_pen >= 4) {
+        ext->pen_axes.valid = 0;
+        NvtReportHover(ext, 0, ext->pen_x, ext->pen_y);
     }
     nvt_frame_matrix(ext->frame_buf, ext->matrix_buf);
 
@@ -713,7 +894,6 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
      *   - PC-only / Extend / Clone (internal panel ON) -> Touchscreen
      *   - Second-screen-only (internal panel OFF, DP/HDMI ON) -> 12.4" Precision Touchpad
      *   - Both OFF (sleep/blank) -> Suppressed */
-    NvtSyncEmitMode(ext);
     if (ext->active_emit_mode == NVT_EMIT_SUPPRESSED) {
         return;
     }
@@ -938,6 +1118,11 @@ static void nvt_recover_chip(NVT_DEV_EXT *ext, const char *tag) {
     }
 
     BOOLEAN ok = (nvt_peek_frame_header(&ext->chip, peek) == 0 && nvt_peek_valid(peek));
+    if (ok && !is_wd) {
+        if (nvt_enable_m80p(&ext->chip))
+            (void)nvt_set_custom_cmd(&ext->chip, 0x04, 0);
+        NvtLogPenMode(&ext->chip);
+    }
     if (!ok) {
         /* Perform SPI reinit + scan/FW reload in safe sleep+poll mode (immune to GIC_SPI 357 glitches) */
         BOOLEAN had_irq = (ext->spi_irq_obj != NULL);
@@ -1082,6 +1267,10 @@ static VOID NvtProcessPending(NVT_DEV_EXT *ext) {
         __atomic_load_n(&ext->in_d3, __ATOMIC_ACQUIRE)) {
         NvtReleaseAllContacts(ext);
         NvtSyncEmitMode(ext);
+        ext->pen_axes.valid = 0;
+        __atomic_store_n(&ext->pen_report_deadline, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&ext->pressure_sample, 0, __ATOMIC_RELEASE);
+        NvtReportHover(ext, 0, ext->pen_x, ext->pen_y);
         if (__atomic_load_n(&ext->in_d3, __ATOMIC_ACQUIRE))
             return;
     }
@@ -1097,9 +1286,21 @@ static VOID NvtProcessPending(NVT_DEV_EXT *ext) {
 static VOID NTAPI NvtInputThread(PVOID Context) {
     NVT_DEV_EXT *ext = (NVT_DEV_EXT *)Context;
     while (__atomic_load_n(&ext->stopping, __ATOMIC_ACQUIRE) == 0) {
-        (void)KeWaitForSingleObject(&ext->input_ev, Executive, KernelMode, FALSE, NULL);
+        /* A disconnected pen can leave the chip completely silent. Retry
+         * the range-out until HID supplies a read, even without another IRQ. */
+        LARGE_INTEGER interval;
+        interval.QuadPart = -500000LL; /* 50 ms, only while HID is in range */
+        (void)KeWaitForSingleObject(&ext->input_ev, Executive, KernelMode, FALSE,
+                                    ext->pen_in_range ? &interval : NULL);
         if (__atomic_load_n(&ext->stopping, __ATOMIC_ACQUIRE) != 0)
             break;
+        if (ext->pen_in_range) {
+            uint64_t deadline = __atomic_load_n(&ext->pen_report_deadline, __ATOMIC_ACQUIRE);
+            if ((uint64_t)KeQueryPerformanceCounter(NULL).QuadPart >= deadline) {
+                ext->pen_axes.valid = 0;
+                NvtReportHover(ext, 0, ext->pen_x, ext->pen_y);
+            }
+        }
         while (__atomic_load_n(&ext->stopping, __ATOMIC_ACQUIRE) == 0 &&
                (__atomic_load_n(&ext->work_pending, __ATOMIC_ACQUIRE) ||
                 __atomic_load_n(&ext->release_pending, __ATOMIC_ACQUIRE) ||
@@ -1245,6 +1446,26 @@ static NTSTATUS NvtInternalIoctl(PDEVICE_OBJECT Dev, PIRP Irp) {
             ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", line);
 #endif
             st = STATUS_SUCCESS; info = 2U;
+        } else if (packet->reportId == NVT_REPORT_ID_PRESSURE && packet->reportBuffer && packet->reportBufferLen == 3) {
+            unsigned p = packet->reportBuffer[1] | ((unsigned)packet->reportBuffer[2] << 8);
+            /* 0 clears the bridge on startup/exit. 0x2000 denotes a real
+             * zero-pressure BLE sample, which also permits tip-up hover. */
+            if (p <= 0x2000U) {
+                LARGE_INTEGER freq;
+                uint64_t now = (uint64_t)KeQueryPerformanceCounter(&freq).QuadPart;
+                uint64_t deadline = p ? now + (uint64_t)freq.QuadPart / 4U : 0;
+                if (p == 0x2000U) p = 0;
+                __atomic_store_n(&ext->pressure_sample, p ? (now << 16) | p : 0, __ATOMIC_RELEASE);
+                __atomic_store_n(&ext->pen_report_deadline, deadline, __ATOMIC_RELEASE);
+                st = STATUS_SUCCESS; info = 3;
+            }
+        } else if (packet->reportId == NVT_REPORT_ID_BARREL && packet->reportBuffer && packet->reportBufferLen == 3 &&
+                   packet->reportBuffer[1] <= 1 && packet->reportBuffer[2] == 0) {
+            LARGE_INTEGER hz;
+            uint64_t now = (uint64_t)KeQueryPerformanceCounter(&hz).QuadPart;
+            uint64_t deadline = packet->reportBuffer[1] ? now + (uint64_t)hz.QuadPart / 2U : 0;
+            __atomic_store_n(&ext->barrel_deadline, deadline, __ATOMIC_RELEASE);
+            st = STATUS_SUCCESS; info = 3;
         }
     } else if (code == IOCTL_HID_GET_FEATURE && Irp->UserBuffer) {
         HID_XFER_PACKET *packet = (HID_XFER_PACKET *)Irp->UserBuffer;
@@ -1381,7 +1602,8 @@ static NTSTATUS NvtStart(PDEVICE_OBJECT Dev, PDEVICE_OBJECT Pdo, NVT_DEV_EXT *ex
         ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtStart: FAIL load_firmware\r\n");
         return status;
     }
-    ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtStart v2.4.4.0: OK dedicated-input-thread + floor10 + per-axis-1Euro-rev-reset + WHLK-mm\r\n");
+    ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtStart v2.4.5.0: OK dedicated-input-thread + floor10 + per-axis-1Euro-rev-reset + WHLK-mm + M80p\r\n");
+    NvtLogPenMode(&ext->chip);
 
     KeInitializeDpc(&ext->irq_dpc, NvtIrqDpc, Dev);
     KeInitializeDpc(&ext->spi_dpc, NvtSpiDpc, ext);
@@ -1453,11 +1675,11 @@ static NTSTATUS NvtStart(PDEVICE_OBJECT Dev, PDEVICE_OBJECT Pdo, NVT_DEV_EXT *ex
         ext->spi.irq_wait = nvt_spi_irq_wait;
         geni_spi_set_irq_mode(&ext->spi, 1);
         ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log",
-            "NvtStart v2.4.4.0: QUP1 SE4 GIC_SPI 357 CONNECTED (Linux 1:1 SE_DMA IRQ + Exclusive-ISR-TRUE + GIC389 self-heal)\r\n");
+            "NvtStart v2.4.5.0: QUP1 SE4 GIC_SPI 357 CONNECTED (Linux 1:1 SE_DMA IRQ + Exclusive-ISR-TRUE + GIC389 self-heal)\r\n");
     } else {
         geni_spi_set_irq_mode(&ext->spi, 0);
         ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log",
-            "NvtStart v2.4.4.0: QUP1 SE4 IRQ absent in ACPI -> sleep+poll fallback (update UEFI for 100% IRQ SE_DMA)\r\n");
+            "NvtStart v2.4.5.0: QUP1 SE4 IRQ absent in ACPI -> sleep+poll fallback (update UEFI for 100% IRQ SE_DMA)\r\n");
     }
 
     if (NT_SUCCESS(status)) {
