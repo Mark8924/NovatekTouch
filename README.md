@@ -3,13 +3,13 @@
 > [!CAUTION]
 > **分发声明：请勿将本项目及其发布文件发布或转载至酷安，严禁使用任何中国的网盘进行分发。**
 
-Novatek NT36532E GENI SPI touchscreen, THP, and Xiaomi Pen stylus driver (`NovatekTouch.inf`, v2.3.0.13) for Windows 11 ARM64 on Xiaomi Pad 6S Pro (`sheng`).
+Novatek NT36532E GENI SPI touchscreen, Precision Touchpad, and Xiaomi Pen stylus driver (`NovatekTouch.inf`, v2.4.3.0) for Windows 11 ARM64 on Xiaomi Pad 6S Pro (`sheng`).
 
 ## Xiaomi Focus Pen (M80p)
 
-The touchscreen supplies pen coordinates. A paired standard Focus Pen supplies pressure over Bluetooth LE HID report 5. The user-mode bridge forwards pressure to the touchscreen's vendor HID collection using feature report 6. The driver combines the two inputs into Windows pen report 4. Keep the bridge running during the session for ink and pressure. Restart it after reinstalling the driver or reconnecting a pen if input stops.
+The touchscreen supplies pen coordinates. A paired standard Focus Pen supplies pressure over Bluetooth LE HID report 5. The user-mode bridge forwards pressure to the touchscreen's vendor HID collection (`Col06`) using feature report `0x0B`. The driver combines the two inputs into Windows pen report `0x0A`. Pen input is enabled when the internal panel is active; second-screen-only mode retains the Precision Touchpad. Keep the bridge running for ink and pressure.
 
-Starting with 2.3.0.13, hover requires a pen report received within the last 250 ms. A report with zero pressure counts. This prevents finger input from triggering Windows palm rejection when the pen is disconnected. When upgrading, rebuild and reinstall the pressure bridge with `tools\Build-PenTools.ps1` and `tools\Install-PenTasks.ps1 -Pressure` to enable zero-pressure hover.
+Hover requires a pen report received within the last 250 ms, including zero-pressure samples. When upgrading from 2.3.x, rebuild the tools with `tools\Build-PenTools.ps1` and reinstall the enabled bridge tasks with `tools\Install-PenTasks.ps1 -Pressure -Buttons`. The old bridges target a different collection and report IDs.
 
 Build from this repository on Windows ARM64 with Zig 0.15.2 and a checkout of [SM8550Kit](https://github.com/SharkyWoA/SM8550Kit). The build runs the synthetic decoder tests and produces `out/NovatekTouch.sys`. Package it with `NovatekTouch.inf` and a signed `NovatekTouch.cat` using your driver signing workflow.
 
@@ -50,7 +50,7 @@ On the standard M80p, hold the screenshot button to use the Windows pen barrel s
 
 Install `NovatekTouch` 2.3.0.12 or newer and the signed `M80pKeys.inf` extension from `tools/pen-buttons`. Build the extension with `Build-PenKeyFilter.ps1` in an ARM64-targeting Visual Studio developer shell with the Windows SDK and WDK installed. The script produces the unsigned filter package in `out/pen-buttons`. Sign and install it with your driver signing workflow. After `tools/Build-PenTools.ps1`, run `tools/Install-PenTasks.ps1 -Buttons` to enable the silent sign-in task. Restart Windows if requested by the driver installer.
 
-The extension matches only the M80p Bluetooth keyboard collection (`Col02`). Report 2 carries `4B` for screenshot, `4E` for quick note, and `00` on release. The filter translates the two presses to F13/F14 for the device-specific bridge. The bridge forwards the barrel state using feature report 7 and sends Win+F20/F19/F18 for the three shortcut gestures.
+The extension matches only the M80p Bluetooth keyboard collection (`Col02`). Report 2 carries `4B` for screenshot, `4E` for quick note, and `00` on release. The filter translates the two presses to F13/F14 for the device-specific bridge. The bridge forwards the barrel state using feature report `0x0C` and sends Win+F20/F19/F18 for the three shortcut gestures.
 
 ## Contents
 

@@ -6,7 +6,7 @@ using System.Text;
 using System.Windows.Forms;
 using Microsoft.Win32.SafeHandles;
 
-// Test bridge for the M80p BLE keyboard collection and NovatekTouch feature 7.
+// Bridge for the M80p BLE keyboard collection and NovatekTouch feature 0x0C.
 class M80pPenButtons : NativeWindow {
     [StructLayout(LayoutKind.Sequential)] struct Device { public ushort page, usage; public uint flags; public IntPtr target; }
     [StructLayout(LayoutKind.Sequential)] struct Header { public uint type, size; public IntPtr device, wparam; }
@@ -47,7 +47,7 @@ class M80pPenButtons : NativeWindow {
         return collection.EndsWith("&Col02", StringComparison.OrdinalIgnoreCase) ? collection : null;
     }
     void SendBarrel(bool down) {
-        var feature=new byte[] {7,(byte)(down ? 1 : 0),0};
+        var feature=new byte[] {0x0C,(byte)(down ? 1 : 0),0};
         if (!HidD_SetFeature(sink,feature,3) && down) Console.Error.WriteLine("Barrel feature unavailable: " + Marshal.GetLastWin32Error());
         nextRefresh=clock.ElapsedMilliseconds+150;
     }
@@ -113,7 +113,7 @@ class M80pPenButtons : NativeWindow {
         if (args.Length!=2) return 2;
         using (var dest=CreateFile(args[1],0x40000000,3,IntPtr.Zero,3,0,IntPtr.Zero)) {
             if (dest.IsInvalid) return 3;
-            if (!HidD_SetFeature(dest,new byte[]{7,0,0},3)) return 4;
+            if (!HidD_SetFeature(dest,new byte[]{0x0C,0,0},3)) return 4;
             var window=new M80pPenButtons(args[0],dest);
             try { Application.Run(); } finally { window.timer.Dispose(); window.SendBarrel(false); window.DestroyHandle(); }
         }

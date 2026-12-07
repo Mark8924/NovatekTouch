@@ -32,8 +32,25 @@
 #define NVT_REPORT_ID_TOUCH     0x01U
 #define NVT_REPORT_ID_MAX_CNT   0x02U
 #define NVT_REPORT_ID_THQA      0x03U
+#define NVT_REPORT_ID_PTP       0x04U
+#define NVT_REPORT_ID_PTP_CAPS  0x05U
+#define NVT_REPORT_ID_PTP_SEL   0x06U
+#define NVT_REPORT_ID_PTP_THQA  0x07U
+#define NVT_REPORT_ID_PTP_MODE  0x08U
+#define NVT_REPORT_ID_MOUSE     0x09U
+#define NVT_REPORT_ID_PEN       0x0AU
+#define NVT_REPORT_ID_PRESSURE  0x0BU
+#define NVT_REPORT_ID_BARREL    0x0CU
 #define IO_KEYBOARD_INCREMENT   6
 #define NVT_MAX_REPORT_CONTACTS 10U
+#define NVT_PTP_MAX_CONTACTS    5U
+#define NVT_PTP_INPUT_MODE_MOUSE 0x00U
+#define NVT_PTP_INPUT_MODE_PTP  0x03U
+#define NVT_PANEL_STATE_MAGIC   0x50U
+#define NVT_EMIT_TOUCHSCREEN    0L
+#define NVT_EMIT_PTP_TOUCHPAD   1L
+#define NVT_EMIT_SUPPRESSED     2L
+#define SM8550_GSIV_QUP1_SE4    389U /* 0x185 = GIC_SPI 357 + 32 (spi4@0xa90000) */
 
 #pragma pack(push, 1)
 typedef struct _NVT_HID_CONTACT {
@@ -49,9 +66,25 @@ typedef struct _NVT_HID_TOUCH_REPORT {
     uint16_t        scan_time;      /* 100 us units (Usage 0x56) */
     uint8_t         contact_count;  /* 0 .. 10 (Usage 0x54) */
 } NVT_HID_TOUCH_REPORT;
+
+typedef struct _NVT_HID_PTP_CONTACT {
+    uint8_t  flags;         /* bit 0 = confidence, bit 1 = tip switch */
+    uint8_t  contact_id;
+    uint16_t x;             /* 0 .. 30479 (mapped to 4.724 in / 120.0 mm WHLK PTP surface) */
+    uint16_t y;             /* 0 .. 20319 (mapped to 3.150 in /  80.0 mm WHLK PTP surface) */
+} NVT_HID_PTP_CONTACT;
+
+typedef struct _NVT_HID_PTP_REPORT {
+    uint8_t             report_id;
+    NVT_HID_PTP_CONTACT contacts[NVT_PTP_MAX_CONTACTS];
+    uint16_t            scan_time;      /* 100 us units (Usage 0x56) */
+    uint8_t             contact_count;  /* 0 .. 5 (Usage 0x54) */
+    uint8_t             buttons;        /* bit 0 = ClickPad button */
+} NVT_HID_PTP_REPORT;
 #pragma pack(pop)
 
 _Static_assert(sizeof(NVT_HID_TOUCH_REPORT) == 64U, "NVT_HID_TOUCH_REPORT size mismatch");
+_Static_assert(sizeof(NVT_HID_PTP_REPORT) == 35U, "NVT_HID_PTP_REPORT size mismatch");
 
 static const uint8_t g_NvtThqaBlob[256] = {
     0xFC, 0x28, 0xFE, 0x84, 0x40, 0xCB, 0x9A, 0x87, 0x0D, 0xBE, 0x57, 0x3C, 0xB6, 0x70, 0x09, 0x88,
@@ -82,6 +115,24 @@ static const uint8_t g_NvtThqaBlob[256] = {
     0x05, 0x01, 0x55, 0x0E, 0x65, 0x11, /* Generic Desktop, UnitExp -2, SI Linear (0.1 mm) */ \
     0x09, 0x30, 0x15, 0x00, 0x26, 0x0F, 0x77, 0x35, 0x00, 0x46, 0x4B, 0x0A, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02, /* X: 0..30479, 263.5 mm */ \
     0x09, 0x31, 0x15, 0x00, 0x26, 0x5F, 0x4F, 0x35, 0x00, 0x46, 0xDD, 0x06, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02, /* Y: 0..20319, 175.7 mm */ \
+    0x55, 0x00, 0x65, 0x00, \
+    0xC0
+
+/* Windows 11 WHLK Precision Touchpad Finger item:
+ * Uses WHLK-validated English Linear (0.001 in) 4.724 in x 3.150 in (120.0 mm x 80.0 mm, exact 3:2)
+ * so win32kbase PTP dimension validation accepts it (263.5 mm tablet width exceeds win32k PTP max!)
+ * and provides comfortable 1-swipe cursor travel across 4K/2K/1080p external displays. */
+#define HID_PTP_FINGER_ITEM \
+    0x05, 0x0D, 0x09, 0x22, 0xA1, 0x02, /* Usage Page (Digitizer), Usage (Finger), Collection (Logical) */ \
+    0x15, 0x00, 0x25, 0x01, 0x35, 0x00, 0x45, 0x01, 0x55, 0x00, 0x65, 0x00, \
+    0x75, 0x01, 0x95, 0x01, \
+    0x09, 0x47, 0x81, 0x02,             /*   Confidence (1 bit) */ \
+    0x09, 0x42, 0x81, 0x02,             /*   Tip Switch (1 bit) */ \
+    0x75, 0x06, 0x95, 0x01, 0x81, 0x03, /*   Padding (6 bits) */ \
+    0x09, 0x51, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x35, 0x00, 0x46, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02, /* Contact ID */ \
+    0x05, 0x01, 0x55, 0x0D, 0x65, 0x13, /*   Generic Desktop, UnitExp -3, English Linear (0.001 in) */ \
+    0x09, 0x30, 0x15, 0x00, 0x26, 0x0F, 0x77, 0x35, 0x00, 0x46, 0x74, 0x12, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02, /* X: 0..30479, 4.724 in (120 mm) */ \
+    0x09, 0x31, 0x15, 0x00, 0x26, 0x5F, 0x4F, 0x35, 0x00, 0x46, 0x4E, 0x0C, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02, /* Y: 0..20319, 3.150 in (80 mm) */ \
     0x55, 0x00, 0x65, 0x00, \
     0xC0
 
@@ -122,7 +173,107 @@ static const uint8_t g_NvtHidReportDesc[] = {
     0x75, 0x08, 0x96, 0x00, 0x01, /* Report Count (256) */
     0xB1, 0x02,             /*   Feature (Data,Var,Abs) */
     0xC0,
-    0x05,0x0D, 0x09,0x02, 0xA1,0x01, 0x85,0x04, /* Pen, report 4 */
+
+    /* ---- Collection 2: Windows 11 Precision Touchpad (Report ID 0x04, STRICT Second-screen-only) ---- */
+    0x05, 0x0D,             /* Usage Page (Digitizers) */
+    0x09, 0x05,             /* Usage (Touch Pad) */
+    0xA1, 0x01,             /* Collection (Application) */
+    0x85, NVT_REPORT_ID_PTP,
+    HID_PTP_FINGER_ITEM, HID_PTP_FINGER_ITEM, HID_PTP_FINGER_ITEM, HID_PTP_FINGER_ITEM, HID_PTP_FINGER_ITEM,
+    0x05, 0x0D,
+    0x55, 0x0C,             /*   Unit Exponent (-4 => 100 us) */
+    0x66, 0x01, 0x10,       /*   Unit (Seconds) */
+    0x15, 0x00, 0x27, 0xFF, 0xFF, 0x00, 0x00,
+    0x35, 0x00, 0x47, 0xFF, 0xFF, 0x00, 0x00,
+    0x75, 0x10, 0x95, 0x01,
+    0x09, 0x56,             /*   Usage (Scan Time) */
+    0x81, 0x02,
+    0x55, 0x00, 0x65, 0x00,
+    0x09, 0x54,             /*   Usage (Contact Count) */
+    0x15, 0x00, 0x25, NVT_PTP_MAX_CONTACTS,
+    0x35, 0x00, 0x45, NVT_PTP_MAX_CONTACTS,
+    0x75, 0x08, 0x95, 0x01,
+    0x81, 0x02,
+    /* ClickPad Button 1 (1 bit) + 7-bit pad */
+    0x05, 0x09, 0x09, 0x01,
+    0x15, 0x00, 0x25, 0x01, 0x35, 0x00, 0x45, 0x01,
+    0x75, 0x01, 0x95, 0x01,
+    0x81, 0x02,
+    0x75, 0x07, 0x95, 0x01,
+    0x81, 0x03,
+    /* Feature Report 0x05: PTP Contact Count Maximum (4 bits) + Button Type (1 bit = ClickPad) + 3-bit pad */
+    0x85, NVT_REPORT_ID_PTP_CAPS,
+    0x05, 0x0D,
+    0x09, 0x55,             /*   Contact Count Maximum */
+    0x15, 0x00, 0x25, 0x0F, 0x35, 0x00, 0x45, 0x0F,
+    0x75, 0x04, 0x95, 0x01,
+    0xB1, 0x02,
+    0x09, 0x59,             /*   Pad Type / Button Type (0 = ClickPad) */
+    0x15, 0x00, 0x25, 0x01, 0x35, 0x00, 0x45, 0x01,
+    0x75, 0x01, 0x95, 0x01,
+    0xB1, 0x02,
+    0x75, 0x03, 0x95, 0x01,
+    0xB1, 0x03,
+    /* Feature Report 0x06: PTP Selective Reporting (Surface Switch + Button Switch) */
+    0x85, NVT_REPORT_ID_PTP_SEL,
+    0x09, 0x57,             /*   Surface Switch */
+    0x09, 0x58,             /*   Button Switch */
+    0x15, 0x00, 0x25, 0x01,
+    0x75, 0x01, 0x95, 0x02,
+    0xB1, 0x02,
+    0x75, 0x06, 0x95, 0x01,
+    0xB1, 0x03,
+    /* Feature Report 0x07: Windows PTP THQA Certification Blob (256 bytes) */
+    0x85, NVT_REPORT_ID_PTP_THQA,
+    0x06, 0x00, 0xFF,       /*   Usage Page (Vendor Defined 0xFF00) */
+    0x09, 0xC5,             /*   Usage (0xC5) */
+    0x15, 0x00, 0x26, 0xFF, 0x00,
+    0x75, 0x08, 0x96, 0x00, 0x01,
+    0xB1, 0x02,
+    0xC0,
+
+    /* ---- Collection 3: Precision Touchpad Configuration TLC (Report ID 0x08 Input Mode) ---- */
+    0x05, 0x0D,             /* Usage Page (Digitizers) */
+    0x09, 0x0E,             /* Usage (Configuration) */
+    0xA1, 0x01,             /* Collection (Application) */
+    0x85, NVT_REPORT_ID_PTP_MODE,
+    0x09, 0x23,             /*   Usage (Device Settings) */
+    0xA1, 0x02,             /*   Collection (Logical) */
+    0x09, 0x52,             /*     Usage (Input Mode) */
+    0x15, 0x00, 0x25, 0x0A,
+    0x75, 0x08, 0x95, 0x01,
+    0xB1, 0x02,             /*     Feature (Data,Var,Abs) */
+    0xC0,
+    0xC0,
+
+    /* ---- Collection 4: Standard Relative Mouse Fallback TLC (Report ID 0x09, WHLK PTP requirement) ---- */
+    0x05, 0x01,             /* Usage Page (Generic Desktop) */
+    0x09, 0x02,             /* Usage (Mouse) */
+    0xA1, 0x01,             /* Collection (Application) */
+    0x85, NVT_REPORT_ID_MOUSE,
+    0x09, 0x01,             /*   Usage (Pointer) */
+    0xA1, 0x00,             /*   Collection (Physical) */
+    0x05, 0x09, 0x19, 0x01, 0x29, 0x02,
+    0x15, 0x00, 0x25, 0x01,
+    0x75, 0x01, 0x95, 0x02,
+    0x81, 0x02,             /*     Buttons 1..2 */
+    0x75, 0x06, 0x95, 0x01,
+    0x81, 0x03,             /*     Padding (6 bits) */
+    0x05, 0x01,
+    0x09, 0x30, 0x09, 0x31, /*     X, Y */
+    0x16, 0x01, 0x80,       /*     Logical Min (-32767) */
+    0x26, 0xFF, 0x7F,       /*     Logical Max (32767) */
+    0x75, 0x10, 0x95, 0x02,
+    0x81, 0x06,             /*     Input (Data,Var,Rel) */
+    0x09, 0x38,             /*     Wheel */
+    0x15, 0x81, 0x25, 0x7F,
+    0x75, 0x08, 0x95, 0x01,
+    0x81, 0x06,             /*     Input (Data,Var,Rel) */
+    0xC0,
+    0xC0,
+
+    /* Collection 5: M80p pen */
+    0x05,0x0D, 0x09,0x02, 0xA1,0x01, 0x85,NVT_REPORT_ID_PEN,
     0x09,0x20, 0xA1,0x00, /* Physical Stylus */
     0x09,0x42, 0x09,0x32, 0x09,0x44, /* Tip Switch, In Range, Barrel Switch */
     0x15,0, 0x25,1, 0x35,0, 0x45,1, 0x75,1, 0x95,3, 0x81,2,
@@ -132,9 +283,9 @@ static const uint8_t g_NvtHidReportDesc[] = {
     0x09,0x31, 0x26,0x5F,0x4F, 0x46,0xDD,0x06, 0x81,2,
     0x05,0x0D, 0x09,0x30, 0x55,0, 0x65,0, 0x26,0xFF,0x1F, 0x46,0xFF,0x1F, 0x81,2,
     0xC0,0xC0,
-    /* Private pressure input from the paired M80p BLE collection. */
-    0x06,0,0xFF, 0x09,1, 0xA1,1, 0x85,6, 0x09,2, 0x75,16, 0x95,1, 0xB1,2,
-    0x85,7, 0x09,3, 0x75,16, 0x95,1, 0xB1,2, 0xC0
+    /* Collection 6: private pressure and barrel input from the BLE bridges. */
+    0x06,0,0xFF, 0x09,1, 0xA1,1, 0x85,NVT_REPORT_ID_PRESSURE, 0x09,2, 0x75,16, 0x95,1, 0xB1,2,
+    0x85,NVT_REPORT_ID_BARREL, 0x09,3, 0x75,16, 0x95,1, 0xB1,2, 0xC0
 };
 
 static const HID_DESCRIPTOR g_NvtHidDesc = {
@@ -151,11 +302,16 @@ typedef struct _NVT_DEV_EXT {
     uint8_t       *dma_buffer;
     struct geni_spi spi;
     PKINTERRUPT    irq_obj;
+    ULONG          irq_conn_ver;
+    PKINTERRUPT    spi_irq_obj;
     KDPC           irq_dpc;
+    KDPC           spi_dpc;
     KEVENT         input_ev;
+    KEVENT         spi_done_ev;
     PVOID          input_thread;
     HID_READ_SLOT  read;
     volatile ULONG work_pending;
+    volatile ULONG spi_irq_count;
     struct nvt_bus  bus;
     struct nvt_chip chip;
     struct nvt_fw_info fw_info;
@@ -183,6 +339,13 @@ typedef struct _NVT_DEV_EXT {
     int            tip_state; /* 0 up, 1 pending tap/hold, 2 moving */
     int            prev_count;
     NVT_HID_CONTACT prev_contacts[NVT_MAX_REPORT_CONTACTS];
+    PCALLBACK_OBJECT panel_cb_obj;
+    PVOID          panel_cb_reg;
+    volatile LONG  desired_emit_mode;
+    LONG           active_emit_mode;
+    volatile uint8_t ptp_input_mode;
+    volatile uint8_t ptp_selective;
+    BOOLEAN        ptp_first_logged;
     volatile LONG  in_d3;
     volatile LONG  stopping;
     volatile LONG  release_pending;
@@ -193,9 +356,12 @@ typedef struct _NVT_DEV_EXT {
     volatile ULONG spi_err_count;
     volatile ULONG stray_isr_count;
     volatile ULONG gic_heal_count;
+    volatile ULONG spi_gic_heal_count;
     volatile uint32_t last_stray_pin;
     volatile uint32_t last_stray_cfg;
     uint32_t       saved_gic_prio;
+    uint32_t       saved_spi_gic_prio;
+    uint32_t       last_missed_spi_irqs;
     ULONG          wd_alive_logs;
     ULONG          consec_err;
     KEVENT         stop_ev;
@@ -233,6 +399,49 @@ static int nvt_win_spi_xfer(void *ctx, const uint8_t *tx, uint8_t *rx, size_t le
 static void nvt_win_delay_ms(void *ctx, unsigned ms) {
     (void)ctx;
     ws_sleep_ms(ms);
+}
+
+static void nvt_spi_sleep_us(void *ctx, unsigned us) {
+    (void)ctx;
+    LARGE_INTEGER interval;
+    interval.QuadPart = -(LONGLONG)us * 10LL;
+    (void)KeDelayExecutionThread(KernelMode, FALSE, &interval);
+}
+
+static void nvt_spi_irq_arm(void *ctx) {
+    NVT_DEV_EXT *ext = (NVT_DEV_EXT *)ctx;
+    LARGE_INTEGER zero = { .QuadPart = 0 };
+    (void)KeWaitForSingleObject(&ext->spi_done_ev, Executive, KernelMode, FALSE, &zero);
+}
+
+static int nvt_spi_irq_wait(void *ctx, unsigned timeout_ms) {
+    NVT_DEV_EXT *ext = (NVT_DEV_EXT *)ctx;
+    LARGE_INTEGER timeout;
+    timeout.QuadPart = -(LONGLONG)timeout_ms * 10000LL;
+    NTSTATUS st = KeWaitForSingleObject(&ext->spi_done_ev, Executive, KernelMode, FALSE, &timeout);
+    return st == STATUS_SUCCESS ? 0 : GENI_ERR_TIMEOUT;
+}
+
+static VOID NvtSpiDpc(PKDPC Dpc, PVOID DeferredContext, PVOID Arg1, PVOID Arg2) {
+    (void)Dpc; (void)Arg1; (void)Arg2;
+    NVT_DEV_EXT *ext = (NVT_DEV_EXT *)DeferredContext;
+    KeSetEvent(&ext->spi_done_ev, IO_KEYBOARD_INCREMENT, FALSE);
+}
+
+static BOOLEAN NvtSpiIsr(PKINTERRUPT Interrupt, PVOID ServiceContext) {
+    (void)Interrupt;
+    NVT_DEV_EXT *ext = (NVT_DEV_EXT *)ServiceContext;
+    int rc = geni_spi_handle_irq(&ext->spi);
+    if (rc > 0) {
+        __atomic_fetch_add(&ext->spi_irq_count, 1U, __ATOMIC_RELAXED);
+        if (rc == 2)
+            KeInsertQueueDpc(&ext->spi_dpc, NULL, NULL);
+    }
+    /* Match Linux spi-geni-qcom.c (always IRQ_HANDLED on Exclusive SE IRQ):
+     * GSIV 0x185 (GIC_SPI 357) is Exclusive to QUP1 SE4; returning FALSE on a
+     * raced/spurious status==0 wake causes Windows ARM64 HAL to permanently
+     * mask GIC_SPI 357 in GICD_ICENABLER, killing all future SPI DMA! */
+    return TRUE;
 }
 
 static void nvt_cache_range(void *p, size_t len, int op) {
@@ -330,7 +539,7 @@ static BOOLEAN nvt_prepare_spi(NVT_DEV_EXT *ext) {
     if (!ext->spi_va || !ext->wrapper_va)
         return FALSE;
 
-    ext->spi = (struct geni_spi){0};
+    for (size_t k = 0; k < sizeof(ext->spi); k++) ((volatile uint8_t *)&ext->spi)[k] = 0;
     ext->spi.se = (struct geni_io){ (void *)ext->spi_va, nvt_reg_read, nvt_reg_write, nvt_win_delay_us };
     ext->spi.wrapper = (struct geni_io){ (void *)ext->wrapper_va, nvt_reg_read, nvt_reg_write, nvt_win_delay_us };
     ext->spi.poll_limit = 100000;
@@ -390,6 +599,26 @@ static void nvt_append_hex32(char *dst, size_t *pos, size_t cap, uint32_t v) {
     }
 }
 
+static VOID NvtReleaseAllContacts(NVT_DEV_EXT *ext);
+
+static VOID NvtLogModeTransition(LONG mode) {
+    ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log",
+                 mode == NVT_EMIT_PTP_TOUCHPAD
+                     ? "PanelState: mode -> 12.4in PTP_Touchpad (Second-screen-only)\r\n"
+                     : (mode == NVT_EMIT_TOUCHSCREEN
+                            ? "PanelState: mode -> Touchscreen\r\n"
+                            : "PanelState: mode -> Suppressed (display off)\r\n"));
+}
+
+static VOID NvtSyncEmitMode(NVT_DEV_EXT *ext) {
+    LONG desired_mode = __atomic_load_n(&ext->desired_emit_mode, __ATOMIC_ACQUIRE);
+    if (desired_mode != ext->active_emit_mode) {
+        NvtReleaseAllContacts(ext);
+        ext->active_emit_mode = desired_mode;
+        NvtLogModeTransition(desired_mode);
+    }
+}
+
 static void NvtLogPenMode(const struct nvt_chip *chip) {
     char line[80];
     size_t pos = 0;
@@ -446,7 +675,7 @@ static enum hover_result NvtReportHover(NVT_DEV_EXT *ext, int active, uint16_t x
     uint8_t flags = active ? (pressure ? 3 : 2) : 0;
     uint64_t deadline = __atomic_load_n(&ext->barrel_deadline, __ATOMIC_ACQUIRE);
     if (active && deadline && (uint64_t)KeQueryPerformanceCounter(NULL).QuadPart < deadline) flags |= 4;
-    uint8_t report[] = {4, flags, (uint8_t)out_x, (uint8_t)(out_x >> 8), (uint8_t)out_y, (uint8_t)(out_y >> 8), (uint8_t)pressure, (uint8_t)(pressure >> 8)};
+    uint8_t report[] = {NVT_REPORT_ID_PEN, flags, (uint8_t)out_x, (uint8_t)(out_x >> 8), (uint8_t)out_y, (uint8_t)(out_y >> 8), (uint8_t)pressure, (uint8_t)(pressure >> 8)};
     for (size_t i = 0; i < sizeof(report); ++i) ((uint8_t *)irp->UserBuffer)[i] = report[i];
     ext->pen_in_range = active;
     ext->pen_x = x;
@@ -463,13 +692,18 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
     uint8_t peek[NVT_THP_PEEK_LEN];
     if (nvt_peek_frame_header(&ext->chip, peek) != 0) {
         __atomic_fetch_add(&ext->spi_err_count, 1U, __ATOMIC_RELAXED);
-        if (++ext->consec_err == 20U) {
-            ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtRecover: 20x spi_err -> re-start scanning\r\n");
-            (void)nvt_start_scanning(&ext->chip, &ext->fw_info);
-            ext->last_counter = UINT32_MAX;
+        if (++ext->consec_err == 5U) {
+            ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtRecover: 5x spi_err -> full chip+SPI+GIC recover\r\n");
+            __atomic_store_n(&ext->wd_pending, 1, __ATOMIC_RELEASE);
             ext->consec_err = 0U;
         }
         return;
+    }
+    /* If DMA completed on hardware while GIC_SPI 357 missed/masked, trigger immediate GIC heal */
+    uint32_t missed = __atomic_load_n(&ext->spi.missed_irq_count, __ATOMIC_RELAXED);
+    if (missed != ext->last_missed_spi_irqs) {
+        ext->last_missed_spi_irqs = missed;
+        __atomic_store_n(&ext->wd_pending, 1, __ATOMIC_RELEASE);
     }
     if (!nvt_peek_valid(peek)) {
         if (++ext->consec_err == 20U) {
@@ -510,7 +744,9 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
 
     unsigned ftype = nvt_frame_type(ext->frame_buf);
     unsigned dtype = ext->frame_buf[NVT_THP_HEADER_LEN + 0x38U];
+    NvtSyncEmitMode(ext);
     if (dtype == 0x1DU) {
+        if (ext->active_emit_mode != NVT_EMIT_TOUCHSCREEN) return;
         uint16_t x = ext->pen_x, y = ext->pen_y;
         int signal[2] = {0};
         LARGE_INTEGER freq;
@@ -622,6 +858,80 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
     if (n < 0) return;
     if (n > (int)NVT_MAX_REPORT_CONTACTS) n = (int)NVT_MAX_REPORT_CONTACTS;
 
+    /* STRICT routing:
+     *   - PC-only / Extend / Clone (internal panel ON) -> Touchscreen
+     *   - Second-screen-only (internal panel OFF, DP/HDMI ON) -> 12.4" Precision Touchpad
+     *   - Both OFF (sleep/blank) -> Suppressed */
+    if (ext->active_emit_mode == NVT_EMIT_SUPPRESSED) {
+        return;
+    }
+    if (ext->active_emit_mode == NVT_EMIT_PTP_TOUCHPAD) {
+        uint8_t mode = __atomic_load_n(&ext->ptp_input_mode, __ATOMIC_ACQUIRE);
+        uint8_t sel  = __atomic_load_n(&ext->ptp_selective, __ATOMIC_ACQUIRE);
+        if (mode == NVT_PTP_INPUT_MODE_MOUSE || (sel & 0x01U) == 0U) {
+            return;
+        }
+        int ptp_n = (n > (int)NVT_PTP_MAX_CONTACTS) ? (int)NVT_PTP_MAX_CONTACTS : n;
+        NVT_HID_PTP_REPORT ptp;
+        for (size_t i = 0; i < sizeof(ptp); i++) ((uint8_t *)&ptp)[i] = 0;
+        ptp.report_id = NVT_REPORT_ID_PTP;
+        ptp.scan_time = hid_scan_time_100us();
+        int out_n = 0;
+
+        for (int i = 0; i < ptp_n && out_n < (int)NVT_PTP_MAX_CONTACTS; i++) {
+            int cx = contacts[i].x < 0 ? 0 : (contacts[i].x > 30479 ? 30479 : contacts[i].x);
+            int cy = contacts[i].y < 0 ? 0 : (contacts[i].y > 20319 ? 20319 : contacts[i].y);
+            ptp.contacts[out_n].flags = 0x03U; /* Confidence=1 (bit 0), Tip=1 (bit 1) */
+            ptp.contacts[out_n].contact_id = (uint8_t)contacts[i].tracking_id;
+            ptp.contacts[out_n].x = (uint16_t)cx;
+            ptp.contacts[out_n].y = (uint16_t)(20319 - cy);
+            out_n++;
+        }
+        for (int p = 0; p < ext->prev_count && out_n < (int)NVT_PTP_MAX_CONTACTS; p++) {
+            uint8_t pid = ext->prev_contacts[p].contact_id;
+            BOOLEAN still_down = FALSE;
+            for (int i = 0; i < ptp_n; i++) {
+                if ((uint8_t)contacts[i].tracking_id == pid) { still_down = TRUE; break; }
+            }
+            if (!still_down) {
+                ptp.contacts[out_n].flags = 0x01U; /* Confidence=1, Tip=0 = clean PTP lift */
+                ptp.contacts[out_n].contact_id = pid;
+                ptp.contacts[out_n].x = ext->prev_contacts[p].x;
+                ptp.contacts[out_n].y = ext->prev_contacts[p].y;
+                out_n++;
+            }
+        }
+        if (out_n == 0) return;
+        ptp.contact_count = (uint8_t)out_n;
+        ptp.buttons = 0U;
+
+        PIRP irp = hid_take_read(&ext->read, FALSE);
+        if (!irp)
+            return;
+        ext->prev_count = ptp_n;
+        for (int i = 0; i < ptp_n; i++) {
+            ext->prev_contacts[i].flags = 0x07U;
+            ext->prev_contacts[i].contact_id = ptp.contacts[i].contact_id;
+            ext->prev_contacts[i].x = ptp.contacts[i].x;
+            ext->prev_contacts[i].y = ptp.contacts[i].y;
+        }
+        ULONG length = IoGetCurrentIrpStackLocation(irp)->Parameters.DeviceIoControl.OutputBufferLength;
+        if (irp->UserBuffer && length >= sizeof(NVT_HID_PTP_REPORT)) {
+            *(NVT_HID_PTP_REPORT *)irp->UserBuffer = ptp;
+            irp->IoStatus.Status = STATUS_SUCCESS;
+            irp->IoStatus.Information = sizeof(NVT_HID_PTP_REPORT);
+            IoCompleteRequest(irp, IO_KEYBOARD_INCREMENT);
+            if (!ext->ptp_first_logged) {
+                ext->ptp_first_logged = TRUE;
+                ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log",
+                             "PTP: first 12.4in Precision Touchpad report delivered\r\n");
+            }
+        } else {
+            hid_complete_irp(irp, STATUS_BUFFER_TOO_SMALL, 0);
+        }
+        return;
+    }
+
     /* Build WHLK-compliant parallel report: active contacts (Tip=1) + lifted previous contacts (Tip=0) */
     NVT_HID_TOUCH_REPORT rep_local;
     for (size_t i = 0; i < sizeof(rep_local); i++) ((uint8_t *)&rep_local)[i] = 0;
@@ -677,6 +987,34 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
 
 static VOID NvtReleaseAllContacts(NVT_DEV_EXT *ext) {
     if (ext->prev_count <= 0) return;
+    if (ext->active_emit_mode == NVT_EMIT_PTP_TOUCHPAD) {
+        NVT_HID_PTP_REPORT ptp;
+        for (size_t i = 0; i < sizeof(ptp); i++) ((uint8_t *)&ptp)[i] = 0;
+        ptp.report_id = NVT_REPORT_ID_PTP;
+        ptp.scan_time = hid_scan_time_100us();
+        int out_n = ext->prev_count;
+        if (out_n > (int)NVT_PTP_MAX_CONTACTS) out_n = (int)NVT_PTP_MAX_CONTACTS;
+        for (int p = 0; p < out_n; p++) {
+            ptp.contacts[p].flags = 0x01U; /* Confidence=1, Tip=0 = clean PTP lift */
+            ptp.contacts[p].contact_id = ext->prev_contacts[p].contact_id;
+            ptp.contacts[p].x = ext->prev_contacts[p].x;
+            ptp.contacts[p].y = ext->prev_contacts[p].y;
+        }
+        ext->prev_count = 0;
+        ptp.contact_count = (uint8_t)out_n;
+        PIRP irp = hid_take_read(&ext->read, FALSE);
+        if (!irp) return;
+        ULONG length = IoGetCurrentIrpStackLocation(irp)->Parameters.DeviceIoControl.OutputBufferLength;
+        if (irp->UserBuffer && length >= sizeof(NVT_HID_PTP_REPORT)) {
+            *(NVT_HID_PTP_REPORT *)irp->UserBuffer = ptp;
+            irp->IoStatus.Status = STATUS_SUCCESS;
+            irp->IoStatus.Information = sizeof(NVT_HID_PTP_REPORT);
+            IoCompleteRequest(irp, IO_KEYBOARD_INCREMENT);
+        } else {
+            hid_complete_irp(irp, STATUS_BUFFER_TOO_SMALL, 0);
+        }
+        return;
+    }
     NVT_HID_TOUCH_REPORT rep_local;
     for (size_t i = 0; i < sizeof(rep_local); i++) ((uint8_t *)&rep_local)[i] = 0;
     rep_local.report_id = NVT_REPORT_ID_TOUCH;
@@ -708,7 +1046,9 @@ static void nvt_recover_chip(NVT_DEV_EXT *ext, const char *tag) {
     uint32_t stray_pin = 0xFFFFFFFFU, stray_cfg = 0U, stray_cnt = 0U;
     SM8550_GIC_SPI_INFO gi = { 1U, 0U, 0U, 1U, 0x80U, 0U, 0ULL };
     SM8550_GIC_SPI_INFO gi_pre = gi;
+    SM8550_GIC_SPI_INFO sgi = { 1U, 0U, 0U, 1U, 0x80U, 0U, 0ULL };
     BOOLEAN healed_gic = FALSE;
+    BOOLEAN healed_spi_gic = FALSE;
     BOOLEAN is_wd = (tag && tag[0] == 'N' && tag[1] == 'v' && tag[2] == 't' && tag[3] == 'W');
 
     (void)nvt_vote_qup1_and_pins(ext);
@@ -720,6 +1060,21 @@ static void nvt_recover_chip(NVT_DEV_EXT *ext, const char *tag) {
         }
     }
 
+    /* Heal QUP1 SE4 GIC_SPI 357 (GSIV 0x185) FIRST if HAL/Standby masked or wedged it */
+    if (ext->gicd_va && ext->spi_irq_obj &&
+        sm8550_gic_spi_info(ext->gicd_va, SM8550_GSIV_QUP1_SE4, &sgi)) {
+        if (ext->saved_spi_gic_prio == 0U && sgi.en == 1U && sgi.prio > 0U && sgi.prio < 0xF0U)
+            ext->saved_spi_gic_prio = sgi.prio;
+        BOOLEAN spi_need_heal = (sgi.en == 0U) || (sgi.en == 1U && sgi.pend == 1U && sgi.act == 0U);
+        if (spi_need_heal) {
+            geni_spi_set_irq_mode(&ext->spi, 0);
+            sm8550_gic_spi_heal_stuck(ext->gicd_va, SM8550_GSIV_QUP1_SE4, ext->saved_spi_gic_prio);
+            __atomic_fetch_add(&ext->spi_gic_heal_count, 1U, __ATOMIC_RELAXED);
+            geni_spi_set_irq_mode(&ext->spi, 1);
+            healed_spi_gic = TRUE;
+        }
+    }
+
     BOOLEAN ok = (nvt_peek_frame_header(&ext->chip, peek) == 0 && nvt_peek_valid(peek));
     if (ok && !is_wd) {
         if (nvt_enable_m80p(&ext->chip))
@@ -727,20 +1082,41 @@ static void nvt_recover_chip(NVT_DEV_EXT *ext, const char *tag) {
         NvtLogPenMode(&ext->chip);
     }
     if (!ok) {
+        /* Perform SPI reinit + scan/FW reload in safe sleep+poll mode (immune to GIC_SPI 357 glitches) */
+        BOOLEAN had_irq = (ext->spi_irq_obj != NULL);
+        if (had_irq)
+            geni_spi_set_irq_mode(&ext->spi, 0);
         (void)nvt_reinit_spi_hw(ext);
         if (nvt_start_scanning(&ext->chip, &ext->fw_info) == 0) {
             ws_sleep_ms(15);
             ok = (nvt_peek_frame_header(&ext->chip, peek) == 0 && nvt_peek_valid(peek));
             if (ok) res = "scan_ok";
         }
-    }
-    if (!ok) {
-        /* Panel/D3 power collapse wipes NT36532E RAM firmware: reload firmware cleanly */
-        nvt_touch_reset(ext->core);
-        if (NT_SUCCESS(nvt_load_firmware(ext))) {
-            res = "fw_reload_ok";
-        } else {
-            res = "fw_reload_fail";
+        if (!ok) {
+            /* Panel/D3 power collapse wipes NT36532E RAM firmware: reload firmware cleanly */
+            nvt_touch_reset(ext->core);
+            if (NT_SUCCESS(nvt_load_firmware(ext))) {
+                ok = TRUE;
+                res = "fw_reload_ok";
+            } else {
+                res = "fw_reload_fail";
+            }
+        }
+        if (had_irq && ok) {
+            if (ext->gicd_va) {
+                SM8550_GIC_SPI_INFO sgi2;
+                if (sm8550_gic_spi_info(ext->gicd_va, SM8550_GSIV_QUP1_SE4, &sgi2) && sgi2.en == 0U) {
+                    sm8550_gic_spi_heal_stuck(ext->gicd_va, SM8550_GSIV_QUP1_SE4, ext->saved_spi_gic_prio);
+                    __atomic_fetch_add(&ext->spi_gic_heal_count, 1U, __ATOMIC_RELAXED);
+                    healed_spi_gic = TRUE;
+                }
+            }
+            geni_spi_set_irq_mode(&ext->spi, 1);
+            /* Verify IRQ-mode SPI works; if GIC_SPI 357 is broken, fall back to zero-spin sleep+poll so touch never dies */
+            if (nvt_peek_frame_header(&ext->chip, peek) != 0) {
+                geni_spi_set_irq_mode(&ext->spi, 0);
+                res = "fw_ok_poll_fb";
+            }
         }
     }
     ext->last_counter = UINT32_MAX;
@@ -780,7 +1156,7 @@ static void nvt_recover_chip(NVT_DEV_EXT *ext, const char *tag) {
     }
 
     /* Avoid spamming NTFS every 4s during healthy idle; always log Resume, reloads, heals, or abnormal GIC state. */
-    if (is_wd && !healed_gic && ok && stray_cnt == 0U && gi.en == 1U && gi.pend == 0U) {
+    if (is_wd && !healed_gic && !healed_spi_gic && ok && stray_cnt == 0U && gi.en == 1U && gi.pend == 0U) {
         ULONG cnt = ++ext->wd_alive_logs;
         if (cnt > 2U && (cnt % 64U) != 0U)
             return;
@@ -842,6 +1218,7 @@ static VOID NvtProcessPending(NVT_DEV_EXT *ext) {
     if (__atomic_exchange_n(&ext->release_pending, 0, __ATOMIC_ACQ_REL) != 0 ||
         __atomic_load_n(&ext->in_d3, __ATOMIC_ACQUIRE)) {
         NvtReleaseAllContacts(ext);
+        NvtSyncEmitMode(ext);
         ext->pen_axes.valid = 0;
         __atomic_store_n(&ext->pen_report_deadline, 0, __ATOMIC_RELEASE);
         __atomic_store_n(&ext->pressure_sample, 0, __ATOMIC_RELEASE);
@@ -909,6 +1286,13 @@ static VOID NTAPI NvtWatchdogThread(PVOID Context) {
         if (ext->gicd_va)
             (void)sm8550_gic_spi_state(ext->gicd_va, SM8550_GSIV_TLMM_SUMMARY, &gic_en, &gic_pend, &gic_act);
         BOOLEAN gic_wedged = (gic_en == 0U) || (gic_en == 1U && gic_pend == 1U && gic_act == 0U && cur_irq == last_irq);
+        if (!gic_wedged && ext->gicd_va && ext->spi_irq_obj && !ext->spi.poll_only) {
+            uint32_t s_en = 1U, s_pend = 0U, s_act = 0U;
+            if (sm8550_gic_spi_state(ext->gicd_va, SM8550_GSIV_QUP1_SE4, &s_en, &s_pend, &s_act)) {
+                if (s_en == 0U || (s_en == 1U && s_pend == 1U && s_act == 0U))
+                    gic_wedged = TRUE;
+            }
+        }
         if (cur_irq != last_irq) {
             idle_ticks = 0U;
         } else {
@@ -978,7 +1362,33 @@ static NTSTATUS NvtInternalIoctl(PDEVICE_OBJECT Dev, PIRP Irp) {
         st = STATUS_SUCCESS; info = sizeof(HID_DEVICE_ATTRIBUTES);
     } else if (code == IOCTL_HID_SET_FEATURE && Irp->UserBuffer) {
         HID_XFER_PACKET *packet = (HID_XFER_PACKET *)Irp->UserBuffer;
-        if (packet->reportId == 6 && packet->reportBuffer && packet->reportBufferLen == 3) {
+        if (packet->reportId == NVT_REPORT_ID_PTP_MODE &&
+            packet->reportBuffer && packet->reportBufferLen >= 2U) {
+            uint8_t val = packet->reportBuffer[1];
+            __atomic_store_n(&ext->ptp_input_mode, val, __ATOMIC_RELEASE);
+            char line[96];
+            size_t pos = 0;
+            nvt_append_str(line, &pos, sizeof(line), "PTP: SET_FEATURE InputMode=");
+            nvt_append_i32(line, &pos, sizeof(line), (int)val);
+            nvt_append_str(line, &pos, sizeof(line),
+                           val == NVT_PTP_INPUT_MODE_PTP ? " (Precision Touchpad)\r\n"
+                           : (val == NVT_PTP_INPUT_MODE_MOUSE ? " (Mouse)\r\n" : " (Other)\r\n"));
+            line[pos] = 0;
+            ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", line);
+            st = STATUS_SUCCESS; info = 2U;
+        } else if (packet->reportId == NVT_REPORT_ID_PTP_SEL &&
+                   packet->reportBuffer && packet->reportBufferLen >= 2U) {
+            uint8_t sel = (uint8_t)(packet->reportBuffer[1] & 0x03U);
+            __atomic_store_n(&ext->ptp_selective, sel, __ATOMIC_RELEASE);
+            char line[80];
+            size_t pos = 0;
+            nvt_append_str(line, &pos, sizeof(line), "PTP: SET_FEATURE Selective=");
+            nvt_append_i32(line, &pos, sizeof(line), (int)sel);
+            nvt_append_str(line, &pos, sizeof(line), "\r\n");
+            line[pos] = 0;
+            ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", line);
+            st = STATUS_SUCCESS; info = 2U;
+        } else if (packet->reportId == NVT_REPORT_ID_PRESSURE && packet->reportBuffer && packet->reportBufferLen == 3) {
             unsigned p = packet->reportBuffer[1] | ((unsigned)packet->reportBuffer[2] << 8);
             /* 0 clears the bridge on startup/exit. 0x2000 denotes a real
              * zero-pressure BLE sample, which also permits tip-up hover. */
@@ -991,7 +1401,7 @@ static NTSTATUS NvtInternalIoctl(PDEVICE_OBJECT Dev, PIRP Irp) {
                 __atomic_store_n(&ext->pen_report_deadline, deadline, __ATOMIC_RELEASE);
                 st = STATUS_SUCCESS; info = 3;
             }
-        } else if (packet->reportId == 7 && packet->reportBuffer && packet->reportBufferLen == 3 &&
+        } else if (packet->reportId == NVT_REPORT_ID_BARREL && packet->reportBuffer && packet->reportBufferLen == 3 &&
                    packet->reportBuffer[1] <= 1 && packet->reportBuffer[2] == 0) {
             LARGE_INTEGER hz;
             uint64_t now = (uint64_t)KeQueryPerformanceCounter(&hz).QuadPart;
@@ -1012,6 +1422,27 @@ static NTSTATUS NvtInternalIoctl(PDEVICE_OBJECT Dev, PIRP Irp) {
             for (size_t i = 0; i < sizeof(g_NvtThqaBlob); i++)
                 packet->reportBuffer[1U + i] = g_NvtThqaBlob[i];
             st = STATUS_SUCCESS; info = 1U + sizeof(g_NvtThqaBlob);
+        } else if ((packet->reportId == NVT_REPORT_ID_PTP_CAPS || packet->reportId == NVT_REPORT_ID_PTP) &&
+                   packet->reportBuffer && packet->reportBufferLen >= 2U) {
+            packet->reportBuffer[0] = packet->reportId;
+            packet->reportBuffer[1] = (uint8_t)NVT_PTP_MAX_CONTACTS; /* MaxContacts=5, ButtonType=0 (ClickPad) */
+            st = STATUS_SUCCESS; info = 2U;
+        } else if (packet->reportId == NVT_REPORT_ID_PTP_SEL &&
+                   packet->reportBuffer && packet->reportBufferLen >= 2U) {
+            packet->reportBuffer[0] = NVT_REPORT_ID_PTP_SEL;
+            packet->reportBuffer[1] = __atomic_load_n(&ext->ptp_selective, __ATOMIC_ACQUIRE);
+            st = STATUS_SUCCESS; info = 2U;
+        } else if (packet->reportId == NVT_REPORT_ID_PTP_MODE &&
+                   packet->reportBuffer && packet->reportBufferLen >= 2U) {
+            packet->reportBuffer[0] = NVT_REPORT_ID_PTP_MODE;
+            packet->reportBuffer[1] = __atomic_load_n(&ext->ptp_input_mode, __ATOMIC_ACQUIRE);
+            st = STATUS_SUCCESS; info = 2U;
+        } else if (packet->reportId == NVT_REPORT_ID_PTP_THQA &&
+                   packet->reportBuffer && packet->reportBufferLen >= (1U + sizeof(g_NvtThqaBlob))) {
+            packet->reportBuffer[0] = NVT_REPORT_ID_PTP_THQA;
+            for (size_t i = 0; i < sizeof(g_NvtThqaBlob); i++)
+                packet->reportBuffer[1U + i] = g_NvtThqaBlob[i];
+            st = STATUS_SUCCESS; info = 1U + sizeof(g_NvtThqaBlob);
         }
     } else if (code == IOCTL_HID_READ_REPORT) {
         return hid_queue_read(&ext->read, Irp);
@@ -1023,7 +1454,48 @@ static NTSTATUS NvtInternalIoctl(PDEVICE_OBJECT Dev, PIRP Irp) {
     return st;
 }
 
-static NTSTATUS NvtStart(PDEVICE_OBJECT Dev, PDEVICE_OBJECT Pdo, NVT_DEV_EXT *ext) {
+static VOID NTAPI NvtPanelStateCallback(PVOID Context, PVOID Arg1, PVOID Arg2) {
+    NVT_DEV_EXT *ext = (NVT_DEV_EXT *)Context;
+    ULONG packed = (ULONG)(ULONG_PTR)Arg1;
+    (void)Arg2;
+    if (!ext || ((packed >> 24) & 0xFFU) != NVT_PANEL_STATE_MAGIC) return;
+    BOOLEAN panel_on = (packed & 1U) != 0U;
+    BOOLEAN dp_on    = (packed & 2U) != 0U;
+    LONG mode = panel_on ? NVT_EMIT_TOUCHSCREEN : (dp_on ? NVT_EMIT_PTP_TOUCHPAD : NVT_EMIT_SUPPRESSED);
+    LONG prev = __atomic_exchange_n(&ext->desired_emit_mode, mode, __ATOMIC_ACQ_REL);
+    if (prev != mode) {
+        __atomic_store_n(&ext->release_pending, 1, __ATOMIC_RELEASE);
+        if (__atomic_load_n(&ext->stopping, __ATOMIC_ACQUIRE) == 0) {
+            KeInsertQueueDpc(&ext->irq_dpc, NULL, NULL);
+        }
+    }
+}
+
+typedef struct __attribute__((packed)) _NVT_CM_PARTIAL_DESC {
+    uint8_t  Type;
+    uint8_t  ShareDisposition;
+    uint16_t Flags;
+    union {
+        struct { uint32_t Level; uint32_t Vector; uint64_t Affinity; } Interrupt;
+        uint8_t Raw[16];
+    } u;
+} NVT_CM_PARTIAL_DESC;
+
+typedef struct __attribute__((packed)) _NVT_CM_FULL_DESC {
+    uint32_t InterfaceType;
+    uint32_t BusNumber;
+    uint16_t Version;
+    uint16_t Revision;
+    uint32_t Count;
+    NVT_CM_PARTIAL_DESC Descs[1];
+} NVT_CM_FULL_DESC;
+
+typedef struct __attribute__((packed)) _NVT_CM_RES_LIST {
+    uint32_t Count;
+    NVT_CM_FULL_DESC List[1];
+} NVT_CM_RES_LIST;
+
+static NTSTATUS NvtStart(PDEVICE_OBJECT Dev, PDEVICE_OBJECT Pdo, NVT_DEV_EXT *ext, const NVT_CM_RES_LIST *trans) {
     static const uint32_t halts[] = {
         SM8550_GCC_QUP1_CORE2X_CBCR, SM8550_GCC_QUP1_CORE_CBCR,
         SM8550_GCC_QUP1_M_AHB_CBCR, SM8550_GCC_QUP1_S_AHB_CBCR, SM8550_GCC_QUP1_S4_CBCR
@@ -1076,25 +1548,90 @@ static NTSTATUS NvtStart(PDEVICE_OBJECT Dev, PDEVICE_OBJECT Pdo, NVT_DEV_EXT *ex
     NvtLogPenMode(&ext->chip);
 
     KeInitializeDpc(&ext->irq_dpc, NvtIrqDpc, Dev);
+    KeInitializeDpc(&ext->spi_dpc, NvtSpiDpc, ext);
     KeInitializeEvent(&ext->input_ev, SynchronizationEvent, FALSE);
+    KeInitializeEvent(&ext->spi_done_ev, SynchronizationEvent, FALSE);
     __atomic_store_n(&ext->stopping, 0, __ATOMIC_RELEASE);
-    {
+
+    /* Connect hardware interrupts from ACPI Translated resources:
+     *   IRQ #0 = TLMM summary (GSIV 0xF0, Shared) -> GPIO 25 touch frame IRQ (NvtIsr)
+     *   IRQ #1 = QUP1 SE4 spi4@0xa90000 (GSIV 0x185, Exclusive) -> Linux spi-geni-qcom.c SE_DMA IRQ (NvtSpiIsr) */
+    status = STATUS_UNSUCCESSFUL;
+    ULONG irq_found = 0U;
+    if (trans && trans->Count >= 1U) {
+        ULONG cnt = trans->List[0].Count;
+        if (cnt > 16U) cnt = 16U;
+        for (ULONG i = 0; i < cnt && irq_found < 2U; i++) {
+            if (trans->List[0].Descs[i].Type != 2U /* CmResourceTypeInterrupt */)
+                continue;
+            const NVT_CM_PARTIAL_DESC *d = &trans->List[0].Descs[i];
+            IO_CONNECT_INTERRUPT_PARAMETERS p;
+            for (size_t k = 0; k < sizeof(p); k++) ((volatile uint8_t *)&p)[k] = 0;
+            p.Version = CONNECT_FULLY_SPECIFIED;
+            p.FullySpecified.PhysicalDeviceObject = Pdo;
+            p.FullySpecified.SynchronizeIrql = (KIRQL)d->u.Interrupt.Level;
+            p.FullySpecified.ShareVector = (d->ShareDisposition == 3U) ? TRUE : FALSE;
+            p.FullySpecified.Vector = d->u.Interrupt.Vector;
+            p.FullySpecified.Irql = (KIRQL)d->u.Interrupt.Level;
+            p.FullySpecified.InterruptMode = (d->Flags & 1U) ? 1U : 0U;
+            p.FullySpecified.ProcessorEnableMask = (KAFFINITY)d->u.Interrupt.Affinity;
+            if (irq_found == 0U) {
+                p.FullySpecified.InterruptObject = &ext->irq_obj;
+                p.FullySpecified.ServiceRoutine = NvtIsr;
+                p.FullySpecified.ServiceContext = Dev;
+                status = IoConnectInterruptEx(&p);
+                if (NT_SUCCESS(status)) ext->irq_conn_ver = CONNECT_FULLY_SPECIFIED;
+            } else {
+                p.FullySpecified.InterruptObject = &ext->spi_irq_obj;
+                p.FullySpecified.ServiceRoutine = NvtSpiIsr;
+                p.FullySpecified.ServiceContext = ext;
+                if (!NT_SUCCESS(IoConnectInterruptEx(&p)))
+                    ext->spi_irq_obj = NULL;
+            }
+            irq_found++;
+        }
+    }
+    if (!ext->irq_obj) {
+        IO_CONNECT_INTERRUPT_PARAMETERS connection;
+        for (size_t k = 0; k < sizeof(connection); k++) ((volatile uint8_t *)&connection)[k] = 0;
+        connection.Version = CONNECT_LINE_BASED;
+        connection.LineBased.PhysicalDeviceObject = Pdo;
+        connection.LineBased.InterruptObject = &ext->irq_obj;
+        connection.LineBased.ServiceRoutine = NvtIsr;
+        connection.LineBased.ServiceContext = Dev;
+        status = IoConnectInterruptEx(&connection);
+        if (NT_SUCCESS(status)) ext->irq_conn_ver = CONNECT_LINE_BASED;
+    }
+
+    ext->spi.irq_ctx = ext;
+    ext->spi.sleep_us = nvt_spi_sleep_us;
+    if (ext->spi_irq_obj) {
+        if (ext->gicd_va) {
+            SM8550_GIC_SPI_INFO sgi;
+            if (sm8550_gic_spi_info(ext->gicd_va, SM8550_GSIV_QUP1_SE4, &sgi) &&
+                sgi.en == 1U && sgi.prio > 0U && sgi.prio < 0xF0U) {
+                ext->saved_spi_gic_prio = sgi.prio;
+            }
+        }
+        ext->spi.irq_arm = nvt_spi_irq_arm;
+        ext->spi.irq_wait = nvt_spi_irq_wait;
+        geni_spi_set_irq_mode(&ext->spi, 1);
+        ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log",
+            "NvtStart v2.4.1.0: QUP1 SE4 GIC_SPI 357 CONNECTED (Linux 1:1 SE_DMA IRQ + Exclusive-ISR-TRUE + GIC389 self-heal)\r\n");
+    } else {
+        geni_spi_set_irq_mode(&ext->spi, 0);
+        ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log",
+            "NvtStart v2.4.1.0: QUP1 SE4 IRQ absent in ACPI -> sleep+poll fallback (update UEFI for 100% IRQ SE_DMA)\r\n");
+    }
+
+    if (NT_SUCCESS(status)) {
         HANDLE ith = NULL;
         NTSTATUS ist = PsCreateSystemThread(&ith, 0x001FFFFFUL, NULL, NULL, NULL, NvtInputThread, ext);
         if (!NT_SUCCESS(ist) || !ith)
             return STATUS_INSUFFICIENT_RESOURCES;
         (void)ObReferenceObjectByHandle(ith, 0x001FFFFFUL, NULL, KernelMode, &ext->input_thread, NULL);
         ZwClose(ith);
-    }
 
-    IO_CONNECT_INTERRUPT_PARAMETERS connection = {0};
-    connection.Version = CONNECT_LINE_BASED;
-    connection.LineBased.PhysicalDeviceObject = Pdo;
-    connection.LineBased.InterruptObject = &ext->irq_obj;
-    connection.LineBased.ServiceRoutine = NvtIsr;
-    connection.LineBased.ServiceContext = Dev;
-    status = IoConnectInterruptEx(&connection);
-    if (NT_SUCCESS(status)) {
         uint32_t stray_pin = 0xFFFFFFFFU, stray_cfg = 0U;
         uint32_t stray_cnt = sm8550_tlmm_mask_stray_irqs(ext->tlmm_va, &stray_pin, &stray_cfg);
         if (stray_cnt > 0U) {
@@ -1107,6 +1644,26 @@ static NTSTATUS NvtStart(PDEVICE_OBJECT Dev, PDEVICE_OBJECT Pdo, NVT_DEV_EXT *ex
             nvt_append_str(line, &pos, sizeof(line), "\r\n");
             line[pos] = 0;
             ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", line);
+        }
+        __atomic_store_n(&ext->ptp_input_mode, NVT_PTP_INPUT_MODE_PTP, __ATOMIC_RELEASE);
+        __atomic_store_n(&ext->ptp_selective, 0x03U, __ATOMIC_RELEASE);
+        __atomic_store_n(&ext->desired_emit_mode, NVT_EMIT_TOUCHSCREEN, __ATOMIC_RELEASE);
+        ext->active_emit_mode = NVT_EMIT_TOUCHSCREEN;
+        {
+            UNICODE_STRING cbName, reqName;
+            OBJECT_ATTRIBUTES oa;
+            PCALLBACK_OBJECT reqObj = NULL;
+            RtlInitUnicodeString(&cbName, L"\\Callback\\WinShengPanelState");
+            InitializeObjectAttributes(&oa, &cbName, OBJ_CASE_INSENSITIVE | OBJ_PERMANENT, NULL, NULL);
+            if (NT_SUCCESS(ExCreateCallback(&ext->panel_cb_obj, &oa, TRUE, TRUE)) && ext->panel_cb_obj) {
+                ext->panel_cb_reg = ExRegisterCallback(ext->panel_cb_obj, NvtPanelStateCallback, ext);
+            }
+            RtlInitUnicodeString(&reqName, L"\\Callback\\WinShengPanelStateReq");
+            InitializeObjectAttributes(&oa, &reqName, OBJ_CASE_INSENSITIVE | OBJ_PERMANENT, NULL, NULL);
+            if (NT_SUCCESS(ExCreateCallback(&reqObj, &oa, TRUE, TRUE)) && reqObj) {
+                ExNotifyCallback(reqObj, NULL, NULL);
+                ObDereferenceObject(reqObj);
+            }
         }
         hid_enable_read(&ext->read);
         sm8550_gpio_intr_arm(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ, 1, TRUE);
@@ -1126,6 +1683,14 @@ static NTSTATUS NvtStart(PDEVICE_OBJECT Dev, PDEVICE_OBJECT Pdo, NVT_DEV_EXT *ex
 
 static VOID NvtStop(NVT_DEV_EXT *ext) {
     __atomic_store_n(&ext->stopping, 1, __ATOMIC_RELEASE);
+    if (ext->panel_cb_reg) {
+        ExUnregisterCallback(ext->panel_cb_reg);
+        ext->panel_cb_reg = NULL;
+    }
+    if (ext->panel_cb_obj) {
+        ObDereferenceObject(ext->panel_cb_obj);
+        ext->panel_cb_obj = NULL;
+    }
     if (ext->wd_thread) {
         KeSetEvent(&ext->stop_ev, 0, FALSE);
         (void)KeWaitForSingleObject(ext->wd_thread, Executive, KernelMode, FALSE, NULL);
@@ -1135,7 +1700,7 @@ static VOID NvtStop(NVT_DEV_EXT *ext) {
     hid_stop_reads(&ext->read, STATUS_DEVICE_NOT_READY);
     if (ext->irq_obj) {
         sm8550_gpio_intr_arm(ext->tlmm_va, SHENG_GPIO_TOUCH_IRQ, 1, FALSE);
-        IO_DISCONNECT_INTERRUPT_PARAMETERS connection = { CONNECT_LINE_BASED, { ext->irq_obj } };
+        IO_DISCONNECT_INTERRUPT_PARAMETERS connection = { ext->irq_conn_ver ? ext->irq_conn_ver : CONNECT_LINE_BASED, { ext->irq_obj } };
         IoDisconnectInterruptEx(&connection);
         ext->irq_obj = NULL;
     }
@@ -1147,6 +1712,14 @@ static VOID NvtStop(NVT_DEV_EXT *ext) {
         ObDereferenceObject(ext->input_thread);
         ext->input_thread = NULL;
     }
+    if (ext->spi_irq_obj) {
+        geni_spi_set_irq_mode(&ext->spi, 0);
+        IO_DISCONNECT_INTERRUPT_PARAMETERS sconn = { CONNECT_FULLY_SPECIFIED, { ext->spi_irq_obj } };
+        IoDisconnectInterruptEx(&sconn);
+        ext->spi_irq_obj = NULL;
+    }
+    KeRemoveQueueDpc(&ext->spi_dpc);
+    KeFlushQueuedDpcs();
     if (ext->core) { ExFreePoolWithTag(ext->core, 0x54564E57U); ext->core = NULL; }
     if (ext->scratch_buf) { ExFreePoolWithTag(ext->scratch_buf, 0x53564E57U); ext->scratch_buf = NULL; }
     if (ext->rx_buf) { ExFreePoolWithTag(ext->rx_buf, 0x52564E57U); ext->rx_buf = NULL; }
@@ -1169,11 +1742,12 @@ static NTSTATUS NvtPnp(PDEVICE_OBJECT Dev, PIRP Irp) {
     UCHAR minor = IoGetCurrentIrpStackLocation(Irp)->MinorFunction;
 
     if (minor == IRP_MN_START_DEVICE) {
+        const NVT_CM_RES_LIST *trans = (const NVT_CM_RES_LIST *)IoGetCurrentIrpStackLocation(Irp)->Parameters.Others.Argument2;
         NTSTATUS status = Irp->IoStatus.Status;
         if (IoForwardIrpSynchronously(h->NextDeviceObject, Irp)) {
             status = Irp->IoStatus.Status;
             if (NT_SUCCESS(status))
-                status = NvtStart(Dev, h->PhysicalDeviceObject, ext);
+                status = NvtStart(Dev, h->PhysicalDeviceObject, ext, trans);
         } else {
             status = STATUS_INSUFFICIENT_RESOURCES;
         }

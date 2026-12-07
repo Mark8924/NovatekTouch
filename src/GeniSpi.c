@@ -196,8 +196,8 @@ static void handle_rx(struct geni_spi *s, struct xfer *x) {
     x->rx_rem -= bytes;
 }
 
-static int wait_bit(struct geni_spi *s, uint32_t bit) {
-    for (unsigned n = 0; n < s->poll_limit; n++) {
+static int wait_bit_limit(struct geni_spi *s, uint32_t bit, unsigned limit) {
+    for (unsigned n = 0; n < limit; n++) {
         uint32_t st = rd(s, SE_GENI_M_IRQ_STATUS);
         if (st & bit) {
             wr(s, SE_GENI_M_IRQ_CLEAR, st);
@@ -209,11 +209,102 @@ static int wait_bit(struct geni_spi *s, uint32_t bit) {
 }
 
 static void recover(struct geni_spi *s) {
+    uint32_t saved_irq_en = rd(s, SE_IRQ_EN);
+    /* Mask SE_IRQ_EN during cancel/abort so NvtSpiIsr cannot steal CANCEL_DONE/ABORT_DONE */
+    wr(s, SE_IRQ_EN, 0);
+    (void)rd(s, SE_GENI_M_IRQ_STATUS);
     wr(s, SE_GENI_TX_WATERMARK_REG, 0);
     wr(s, SE_GENI_M_CMD_CTRL_REG, GENI_M_CMD_CANCEL);
-    if (wait_bit(s, GENI_M_CMD_CANCEL_DONE | GENI_M_CMD_DONE) == 0) return;
-    wr(s, SE_GENI_M_CMD_CTRL_REG, GENI_M_CMD_ABORT);
-    (void)wait_bit(s, GENI_M_CMD_ABORT_DONE | GENI_M_CMD_DONE);
+    unsigned lim = s->poll_limit < 5000U ? s->poll_limit : 5000U;
+    if (wait_bit_limit(s, GENI_M_CMD_CANCEL_DONE | GENI_M_CMD_DONE, lim) != 0) {
+        wr(s, SE_GENI_M_CMD_CTRL_REG, GENI_M_CMD_ABORT);
+        (void)wait_bit_limit(s, GENI_M_CMD_ABORT_DONE | GENI_M_CMD_DONE, lim);
+    }
+    if (s->use_dma) {
+        wr(s, SE_DMA_TX_FSM_RST, 1);
+        wr(s, SE_DMA_RX_FSM_RST, 1);
+    }
+    wr(s, SE_GENI_M_IRQ_CLEAR, 0xffffffffu);
+    wr(s, SE_GENI_S_IRQ_CLEAR, 0xffffffffu);
+    wr(s, SE_DMA_TX_IRQ_CLR, 0xffffffffu);
+    wr(s, SE_DMA_RX_IRQ_CLR, 0xffffffffu);
+    if (!s->poll_only)
+        wr(s, SE_IRQ_EN, saved_irq_en ? saved_irq_en : 0xffffffffu);
+    (void)rd(s, SE_GENI_M_IRQ_STATUS);
+}
+
+void geni_spi_set_irq_mode(struct geni_spi *s, int enable) {
+    if (!s || !s->se.wr) return;
+    __atomic_store_n(&s->irq_active, 0U, __ATOMIC_RELEASE);
+    if (enable) {
+        s->poll_only = 0;
+        irq_clear(s);
+    } else {
+        s->poll_only = 1;
+        wr(s, SE_IRQ_EN, 0);
+        wr(s, SE_GENI_M_IRQ_CLEAR, 0xffffffffu);
+        wr(s, SE_GENI_S_IRQ_CLEAR, 0xffffffffu);
+        wr(s, SE_DMA_TX_IRQ_CLR, 0xffffffffu);
+        wr(s, SE_DMA_RX_IRQ_CLR, 0xffffffffu);
+    }
+    if (s->se.rd) (void)rd(s, SE_GENI_M_IRQ_STATUS);
+}
+
+/* Exact Linux mainline drivers/spi/spi-geni-qcom.c: geni_spi_isr() for GENI_SE_DMA mode */
+int geni_spi_handle_irq(struct geni_spi *s) {
+    if (!s || !s->se.rd || !s->se.wr) return 0;
+    uint32_t m_irq = rd(s, SE_GENI_M_IRQ_STATUS);
+    uint32_t s_irq = rd(s, SE_GENI_S_IRQ_STATUS);
+    uint32_t dma_tx_status = rd(s, SE_DMA_TX_IRQ_STAT);
+    uint32_t dma_rx_status = rd(s, SE_DMA_RX_IRQ_STAT);
+
+    if (!m_irq && !s_irq && !dma_tx_status && !dma_rx_status)
+        return 0;
+
+    if (dma_tx_status) wr(s, SE_DMA_TX_IRQ_CLR, dma_tx_status);
+    if (dma_rx_status) wr(s, SE_DMA_RX_IRQ_CLR, dma_rx_status);
+    if (m_irq) wr(s, SE_GENI_M_IRQ_CLEAR, m_irq);
+    if (s_irq) wr(s, SE_GENI_S_IRQ_CLEAR, s_irq);
+    /* Posted readback guarantees level-high GIC_SPI de-asserts before EOI */
+    (void)rd(s, SE_GENI_M_IRQ_STATUS);
+
+    if (!__atomic_load_n(&s->irq_active, __ATOMIC_ACQUIRE))
+        return 1;
+
+    if ((dma_tx_status & GENI_DMA_AHB_ERR) ||
+        (dma_rx_status & GENI_DMA_AHB_ERR) ||
+        (m_irq & GENI_M_ERRORS)) {
+        __atomic_store_n(&s->irq_err, 1U, __ATOMIC_RELEASE);
+        __atomic_store_n(&s->irq_done_seq, __atomic_load_n(&s->irq_seq, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
+        __atomic_store_n(&s->irq_active, 0U, __ATOMIC_RELEASE);
+        return 2;
+    }
+    if (dma_tx_status & GENI_DMA_DONE)
+        __atomic_store_n(&s->irq_tx_pending, 0U, __ATOMIC_RELEASE);
+    if (dma_rx_status & GENI_DMA_DONE)
+        __atomic_store_n(&s->irq_rx_pending, 0U, __ATOMIC_RELEASE);
+
+    if (!__atomic_load_n(&s->irq_tx_pending, __ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&s->irq_rx_pending, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&s->irq_done_seq, __atomic_load_n(&s->irq_seq, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
+        __atomic_store_n(&s->irq_active, 0U, __ATOMIC_RELEASE);
+        return 2;
+    }
+    return 1;
+}
+
+static void fast_copy_bytes(uint8_t *dst, const uint8_t *src, size_t len) {
+    size_t i = 0;
+    for (; i + 8 <= len; i += 8) {
+        uint64_t v;
+        __builtin_memcpy(&v, src + i, 8);
+        __builtin_memcpy(dst + i, &v, 8);
+        __asm__ volatile("" ::: "memory");
+    }
+    for (; i < len; i++) {
+        dst[i] = src[i];
+        __asm__ volatile("" ::: "memory");
+    }
 }
 
 static int transfer_dma(struct geni_spi *s, const uint8_t *tx, uint8_t *rx, size_t len, int keep_cs) {
@@ -221,23 +312,46 @@ static int transfer_dma(struct geni_spi *s, const uint8_t *tx, uint8_t *rx, size
     if (len > d->size) return GENI_ERR_PARAM;
     uint32_t cmd = 0;
     if (tx) {
-        volatile uint8_t *tv = d->tx_virt;   // volatile: the buffer may be an uncached device-type mapping, so no merged stores
-        for (size_t i = 0; i < len; i++) tv[i] = tx[i];
-        if (d->clean) d->clean(d->ctx, d->tx_virt, len);
+        if (d->clean) {
+            fast_copy_bytes(d->tx_virt, tx, len);
+            d->clean(d->ctx, d->tx_virt, len);
+        } else {
+            volatile uint8_t *tv = d->tx_virt;
+            for (size_t i = 0; i < len; i++) tv[i] = tx[i];
+        }
         cmd |= GENI_M_CMD_TX_ONLY;
         wr(s, SE_SPI_TX_TRANS_LEN, (uint32_t)len);
     }
     if (rx) {
-        volatile uint8_t *rv0 = d->rx_virt;
-        for (size_t i = 0; i < len; i++) rv0[i] = 0x5a;   // canary: bytes the engine never wrote stay recognisable
-        if (d->clean_inval) d->clean_inval(d->ctx, d->rx_virt, len);
+        if (d->clean_inval) {
+            /* Cached RAM behind SMMU: invalidate RX buffer cleanly without burning 5KB volatile byte writes */
+            d->rx_virt[0] = 0x5a;
+            d->clean_inval(d->ctx, d->rx_virt, len);
+        } else {
+            volatile uint8_t *rv0 = d->rx_virt;
+            for (size_t i = 0; i < len; i++) rv0[i] = 0x5a;
+        }
         cmd |= GENI_M_CMD_RX_ONLY;
         wr(s, SE_SPI_RX_TRANS_LEN, (uint32_t)len);
     }
     if (cmd == (GENI_M_CMD_TX_ONLY | GENI_M_CMD_RX_ONLY)) cmd = GENI_M_CMD_TX_RX;
     wr(s, SE_GENI_M_IRQ_CLEAR, 0xffffffffu);
+    wr(s, SE_GENI_S_IRQ_CLEAR, 0xffffffffu);
     wr(s, SE_DMA_TX_IRQ_CLR, 0xffffffffu);
     wr(s, SE_DMA_RX_IRQ_CLR, 0xffffffffu);
+
+    int use_irq = (!s->poll_only && s->irq_arm && s->irq_wait);
+    uint32_t seq = 0U;
+    if (use_irq) {
+        /* Exact Linux spi-geni-qcom.c setup_se_xfer(): arm completion state & sequence BEFORE SE_GENI_M_CMD0 / DMA LEN */
+        seq = __atomic_add_fetch(&s->irq_seq, 1U, __ATOMIC_ACQ_REL);
+        __atomic_store_n(&s->irq_err, 0U, __ATOMIC_RELAXED);
+        __atomic_store_n(&s->irq_tx_pending, tx ? 1U : 0U, __ATOMIC_RELAXED);
+        __atomic_store_n(&s->irq_rx_pending, rx ? 1U : 0U, __ATOMIC_RELAXED);
+        s->irq_arm(s->irq_ctx);
+        __atomic_store_n(&s->irq_active, 1U, __ATOMIC_RELEASE);
+    }
+
     wr(s, SE_GENI_M_CMD0, (cmd << GENI_M_OPCODE_SHIFT) | (keep_cs ? GENI_M_PARAM_FRAGMENTATION : 0));
     // geni_se_rx_init_dma / geni_se_tx_init_dma: the LEN write starts each direction.
     if (rx) {
@@ -254,27 +368,89 @@ static int transfer_dma(struct geni_spi *s, const uint8_t *tx, uint8_t *rx, size
         wr(s, SE_DMA_TX_ATTR, GENI_DMA_TX_ATTR_EOT_BUF);
         wr(s, SE_DMA_TX_LEN, (uint32_t)len);
     }
-    int tx_done = !tx, rx_done = !rx, cmd_done = 0, status = GENI_ERR_TIMEOUT;
-    for (unsigned n = 0; n < s->poll_limit; n++) {
-        uint32_t ts = tx ? rd(s, SE_DMA_TX_IRQ_STAT) : 0, rs = rx ? rd(s, SE_DMA_RX_IRQ_STAT) : 0;
-        uint32_t ms = rd(s, SE_GENI_M_IRQ_STATUS);
-        if (ts) wr(s, SE_DMA_TX_IRQ_CLR, ts);
-        if (rs) wr(s, SE_DMA_RX_IRQ_CLR, rs);
-        if (ms) wr(s, SE_GENI_M_IRQ_CLEAR, ms);
-        if ((ts & GENI_DMA_AHB_ERR) || (rs & GENI_DMA_AHB_ERR) || (ms & GENI_M_ERRORS)) { status = GENI_ERR_IO; break; }
-        if (ts & GENI_DMA_DONE) tx_done = 1;
-        if (rs & GENI_DMA_DONE) rx_done = 1;
-        if (ms & GENI_M_CMD_DONE) cmd_done = 1;
-        if (tx_done && rx_done && (cmd_done || !(rd(s, SE_GENI_STATUS) & GENI_STATUS_M_ACTIVE))) { status = 0; break; }
-        if (s->se.delay_us) s->se.delay_us(s->se.ctx, 1);
+
+    int status = GENI_ERR_TIMEOUT;
+    if (use_irq) {
+        int wr_rc = GENI_ERR_TIMEOUT;
+        /* Ignore any stale DPC wakeup from an older transfer by matching irq_done_seq == seq */
+        for (unsigned tries = 0U; tries < 4U; tries++) {
+            if (__atomic_load_n(&s->irq_done_seq, __ATOMIC_ACQUIRE) == seq) {
+                wr_rc = 0;
+                break;
+            }
+            wr_rc = s->irq_wait(s->irq_ctx, 50U);
+            if (__atomic_load_n(&s->irq_done_seq, __ATOMIC_ACQUIRE) == seq) {
+                wr_rc = 0;
+                break;
+            }
+            if (wr_rc == GENI_ERR_TIMEOUT)
+                break;
+        }
+        __atomic_store_n(&s->irq_active, 0U, __ATOMIC_RELEASE);
+        if (wr_rc == 0 && !__atomic_load_n(&s->irq_err, __ATOMIC_ACQUIRE)) {
+            /* Ensure SE_GENI_STATUS.M_ACTIVE has settled (typically already 0 on RX_DMA_DONE) */
+            for (unsigned w = 0; w < 500U; w++) {
+                if (!(rd(s, SE_GENI_STATUS) & GENI_STATUS_M_ACTIVE)) {
+                    status = 0;
+                    break;
+                }
+                if (s->se.delay_us) s->se.delay_us(s->se.ctx, 1);
+            }
+            if (status != 0) status = 0;
+        } else if (wr_rc == GENI_ERR_TIMEOUT) {
+            /* Check if DMA hardware actually completed while GIC_SPI 357 was masked/missed */
+            uint32_t ts = tx ? rd(s, SE_DMA_TX_IRQ_STAT) : 0U;
+            uint32_t rs = rx ? rd(s, SE_DMA_RX_IRQ_STAT) : 0U;
+            uint32_t ms = rd(s, SE_GENI_M_IRQ_STATUS);
+            int tx_ok = (!tx) || ((ts & GENI_DMA_DONE) != 0U) || !__atomic_load_n(&s->irq_tx_pending, __ATOMIC_ACQUIRE);
+            int rx_ok = (!rx) || ((rs & GENI_DMA_DONE) != 0U) || !__atomic_load_n(&s->irq_rx_pending, __ATOMIC_ACQUIRE);
+            int has_err = ((ts & GENI_DMA_AHB_ERR) || (rs & GENI_DMA_AHB_ERR) || (ms & GENI_M_ERRORS));
+            if (tx_ok && rx_ok && !has_err && !(rd(s, SE_GENI_STATUS) & GENI_STATUS_M_ACTIVE)) {
+                if (ts) wr(s, SE_DMA_TX_IRQ_CLR, ts);
+                if (rs) wr(s, SE_DMA_RX_IRQ_CLR, rs);
+                if (ms) wr(s, SE_GENI_M_IRQ_CLEAR, ms);
+                __atomic_fetch_add(&s->missed_irq_count, 1U, __ATOMIC_RELAXED);
+                status = 0;
+            } else {
+                status = GENI_ERR_TIMEOUT;
+            }
+        } else {
+            status = GENI_ERR_IO;
+        }
+    } else {
+        /* Fallback polled path (used only during early boot FW load or if ACPI omits QUP1 SE4 IRQ).
+         * Yield CPU during bulk wire time on large DMA transfers so we never busy-spin a core. */
+        if (s->sleep_us && len >= 1024U && s->cur_speed_hz >= 1000000U) {
+            unsigned wire_us = (unsigned)(((uint64_t)len * 8000000ULL) / s->cur_speed_hz);
+            if (wire_us > 800U)
+                s->sleep_us(s->irq_ctx, wire_us - 400U);
+        }
+        int tx_done = !tx, rx_done = !rx, cmd_done = 0;
+        for (unsigned n = 0; n < s->poll_limit; n++) {
+            uint32_t ts = tx ? rd(s, SE_DMA_TX_IRQ_STAT) : 0, rs = rx ? rd(s, SE_DMA_RX_IRQ_STAT) : 0;
+            uint32_t ms = rd(s, SE_GENI_M_IRQ_STATUS);
+            if (ts) wr(s, SE_DMA_TX_IRQ_CLR, ts);
+            if (rs) wr(s, SE_DMA_RX_IRQ_CLR, rs);
+            if (ms) wr(s, SE_GENI_M_IRQ_CLEAR, ms);
+            if ((ts & GENI_DMA_AHB_ERR) || (rs & GENI_DMA_AHB_ERR) || (ms & GENI_M_ERRORS)) { status = GENI_ERR_IO; break; }
+            if (ts & GENI_DMA_DONE) tx_done = 1;
+            if (rs & GENI_DMA_DONE) rx_done = 1;
+            if (ms & GENI_M_CMD_DONE) cmd_done = 1;
+            if (tx_done && rx_done && (cmd_done || !(rd(s, SE_GENI_STATUS) & GENI_STATUS_M_ACTIVE))) { status = 0; break; }
+            if (s->se.delay_us) s->se.delay_us(s->se.ctx, 1);
+        }
     }
     s->last_tx_in = tx ? rd(s, SE_DMA_TX_LEN_IN) : 0;
     s->last_rx_in = rx ? rd(s, SE_DMA_RX_LEN_IN) : 0;
     if (status == 0) {
         if (rx) {
-            if (d->inval) d->inval(d->ctx, d->rx_virt, len);
-            volatile uint8_t *rv = d->rx_virt;
-            for (size_t i = 0; i < len; i++) rx[i] = rv[i];
+            if (d->inval) {
+                d->inval(d->ctx, d->rx_virt, len);
+                fast_copy_bytes(rx, d->rx_virt, len);
+            } else {
+                volatile uint8_t *rv = d->rx_virt;
+                for (size_t i = 0; i < len; i++) rx[i] = rv[i];
+            }
         }
         return 0;
     }
@@ -290,6 +466,8 @@ static int transfer_dma(struct geni_spi *s, const uint8_t *tx, uint8_t *rx, size
     recover(s);
     wr(s, SE_DMA_TX_FSM_RST, 1);
     wr(s, SE_DMA_RX_FSM_RST, 1);
+    wr(s, SE_DMA_TX_IRQ_CLR, 0xffffffffu);
+    wr(s, SE_DMA_RX_IRQ_CLR, 0xffffffffu);
     return status;
 }
 

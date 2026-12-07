@@ -14,7 +14,7 @@ class ProbePressure {
     [DllImport("hid.dll", SetLastError=true)] static extern bool HidD_SetFeature(SafeFileHandle handle, byte[] report, int length);
 
     static void SendPressure(SafeFileHandle handle, int pressure) {
-        byte[] report = {6, (byte)pressure, (byte)(pressure >> 8)};
+        byte[] report = {0x0B, (byte)pressure, (byte)(pressure >> 8)};
         if (!HidD_SetFeature(handle, report, report.Length)) throw new Win32Exception(Marshal.GetLastWin32Error());
     }
 
@@ -69,7 +69,7 @@ class ProbePressure {
                     if (destination != null) {
                         if (pressure != lastPressure || (refresh.ElapsedMilliseconds >= 50 && (pressure != 0 || taggedZero))) {
                             if (pressure == 0 && taggedZero) {
-                                // Feature 6 reserves 0 for shutdown. Mark an actual BLE hover sample.
+                                // Feature 0x0B reserves 0 for shutdown. Mark an actual BLE hover sample.
                                 try { SendPressure(destination, 0x2000); }
                                 catch (Win32Exception) {
                                     // Drivers before 2.3.0.13 accept only 13-bit pressures.

@@ -18,7 +18,7 @@ do {
             if ($existing) { $existing | Wait-Process -ErrorAction SilentlyContinue; continue }
         }
         $source = Find-HidPath 'HID\*DEV_VID&010022_PID&4D80*COL03\*'
-        $sink = Find-HidPath 'HID\NVTK3653&COL03\*'
+        $sink = Find-HidPath 'HID\NVTK3653&COL06\*'
         if ($ListOnly) { $source; $sink; return }
         & $exe $source $sink
         if (!$Watch) { exit $LASTEXITCODE }
