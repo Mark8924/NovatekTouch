@@ -33,6 +33,7 @@
 #define NVT_REPORT_ID_THQA      0x03U
 #define IO_KEYBOARD_INCREMENT   6
 #define NVT_MAX_REPORT_CONTACTS 10U
+#define SM8550_GSIV_QUP1_SE4    389U /* 0x185 = GIC_SPI 357 + 32 (spi4@0xa90000) */
 
 #pragma pack(push, 1)
 typedef struct _NVT_HID_CONTACT {
@@ -169,9 +170,12 @@ typedef struct _NVT_DEV_EXT {
     volatile ULONG spi_err_count;
     volatile ULONG stray_isr_count;
     volatile ULONG gic_heal_count;
+    volatile ULONG spi_gic_heal_count;
     volatile uint32_t last_stray_pin;
     volatile uint32_t last_stray_cfg;
     uint32_t       saved_gic_prio;
+    uint32_t       saved_spi_gic_prio;
+    uint32_t       last_missed_spi_irqs;
     ULONG          wd_alive_logs;
     ULONG          consec_err;
     KEVENT         stop_ev;
@@ -242,11 +246,15 @@ static BOOLEAN NvtSpiIsr(PKINTERRUPT Interrupt, PVOID ServiceContext) {
     (void)Interrupt;
     NVT_DEV_EXT *ext = (NVT_DEV_EXT *)ServiceContext;
     int rc = geni_spi_handle_irq(&ext->spi);
-    if (rc == 0)
-        return FALSE;
-    __atomic_fetch_add(&ext->spi_irq_count, 1U, __ATOMIC_RELAXED);
-    if (rc == 2)
-        KeInsertQueueDpc(&ext->spi_dpc, NULL, NULL);
+    if (rc > 0) {
+        __atomic_fetch_add(&ext->spi_irq_count, 1U, __ATOMIC_RELAXED);
+        if (rc == 2)
+            KeInsertQueueDpc(&ext->spi_dpc, NULL, NULL);
+    }
+    /* Match Linux spi-geni-qcom.c (always IRQ_HANDLED on Exclusive SE IRQ):
+     * GSIV 0x185 (GIC_SPI 357) is Exclusive to QUP1 SE4; returning FALSE on a
+     * raced/spurious status==0 wake causes Windows ARM64 HAL to permanently
+     * mask GIC_SPI 357 in GICD_ICENABLER, killing all future SPI DMA! */
     return TRUE;
 }
 
@@ -409,13 +417,18 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
     uint8_t peek[NVT_THP_PEEK_LEN];
     if (nvt_peek_frame_header(&ext->chip, peek) != 0) {
         __atomic_fetch_add(&ext->spi_err_count, 1U, __ATOMIC_RELAXED);
-        if (++ext->consec_err == 20U) {
-            ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtRecover: 20x spi_err -> re-start scanning\r\n");
-            (void)nvt_start_scanning(&ext->chip, &ext->fw_info);
-            ext->last_counter = UINT32_MAX;
+        if (++ext->consec_err == 5U) {
+            ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "NvtRecover: 5x spi_err -> full chip+SPI+GIC recover\r\n");
+            __atomic_store_n(&ext->wd_pending, 1, __ATOMIC_RELEASE);
             ext->consec_err = 0U;
         }
         return;
+    }
+    /* If DMA completed on hardware while GIC_SPI 357 missed/masked, trigger immediate GIC heal */
+    uint32_t missed = __atomic_load_n(&ext->spi.missed_irq_count, __ATOMIC_RELAXED);
+    if (missed != ext->last_missed_spi_irqs) {
+        ext->last_missed_spi_irqs = missed;
+        __atomic_store_n(&ext->wd_pending, 1, __ATOMIC_RELEASE);
     }
     if (!nvt_peek_valid(peek)) {
         if (++ext->consec_err == 20U) {
@@ -600,7 +613,9 @@ static void nvt_recover_chip(NVT_DEV_EXT *ext, const char *tag) {
     uint32_t stray_pin = 0xFFFFFFFFU, stray_cfg = 0U, stray_cnt = 0U;
     SM8550_GIC_SPI_INFO gi = { 1U, 0U, 0U, 1U, 0x80U, 0U, 0ULL };
     SM8550_GIC_SPI_INFO gi_pre = gi;
+    SM8550_GIC_SPI_INFO sgi = { 1U, 0U, 0U, 1U, 0x80U, 0U, 0ULL };
     BOOLEAN healed_gic = FALSE;
+    BOOLEAN healed_spi_gic = FALSE;
     BOOLEAN is_wd = (tag && tag[0] == 'N' && tag[1] == 'v' && tag[2] == 't' && tag[3] == 'W');
 
     (void)nvt_vote_qup1_and_pins(ext);
@@ -612,22 +627,58 @@ static void nvt_recover_chip(NVT_DEV_EXT *ext, const char *tag) {
         }
     }
 
+    /* Heal QUP1 SE4 GIC_SPI 357 (GSIV 0x185) FIRST if HAL/Standby masked or wedged it */
+    if (ext->gicd_va && ext->spi_irq_obj &&
+        sm8550_gic_spi_info(ext->gicd_va, SM8550_GSIV_QUP1_SE4, &sgi)) {
+        if (ext->saved_spi_gic_prio == 0U && sgi.en == 1U && sgi.prio > 0U && sgi.prio < 0xF0U)
+            ext->saved_spi_gic_prio = sgi.prio;
+        BOOLEAN spi_need_heal = (sgi.en == 0U) || (sgi.en == 1U && sgi.pend == 1U && sgi.act == 0U);
+        if (spi_need_heal) {
+            geni_spi_set_irq_mode(&ext->spi, 0);
+            sm8550_gic_spi_heal_stuck(ext->gicd_va, SM8550_GSIV_QUP1_SE4, ext->saved_spi_gic_prio);
+            __atomic_fetch_add(&ext->spi_gic_heal_count, 1U, __ATOMIC_RELAXED);
+            geni_spi_set_irq_mode(&ext->spi, 1);
+            healed_spi_gic = TRUE;
+        }
+    }
+
     BOOLEAN ok = (nvt_peek_frame_header(&ext->chip, peek) == 0 && nvt_peek_valid(peek));
     if (!ok) {
+        /* Perform SPI reinit + scan/FW reload in safe sleep+poll mode (immune to GIC_SPI 357 glitches) */
+        BOOLEAN had_irq = (ext->spi_irq_obj != NULL);
+        if (had_irq)
+            geni_spi_set_irq_mode(&ext->spi, 0);
         (void)nvt_reinit_spi_hw(ext);
         if (nvt_start_scanning(&ext->chip, &ext->fw_info) == 0) {
             ws_sleep_ms(15);
             ok = (nvt_peek_frame_header(&ext->chip, peek) == 0 && nvt_peek_valid(peek));
             if (ok) res = "scan_ok";
         }
-    }
-    if (!ok) {
-        /* Panel/D3 power collapse wipes NT36532E RAM firmware: reload firmware cleanly */
-        nvt_touch_reset(ext->core);
-        if (NT_SUCCESS(nvt_load_firmware(ext))) {
-            res = "fw_reload_ok";
-        } else {
-            res = "fw_reload_fail";
+        if (!ok) {
+            /* Panel/D3 power collapse wipes NT36532E RAM firmware: reload firmware cleanly */
+            nvt_touch_reset(ext->core);
+            if (NT_SUCCESS(nvt_load_firmware(ext))) {
+                ok = TRUE;
+                res = "fw_reload_ok";
+            } else {
+                res = "fw_reload_fail";
+            }
+        }
+        if (had_irq && ok) {
+            if (ext->gicd_va) {
+                SM8550_GIC_SPI_INFO sgi2;
+                if (sm8550_gic_spi_info(ext->gicd_va, SM8550_GSIV_QUP1_SE4, &sgi2) && sgi2.en == 0U) {
+                    sm8550_gic_spi_heal_stuck(ext->gicd_va, SM8550_GSIV_QUP1_SE4, ext->saved_spi_gic_prio);
+                    __atomic_fetch_add(&ext->spi_gic_heal_count, 1U, __ATOMIC_RELAXED);
+                    healed_spi_gic = TRUE;
+                }
+            }
+            geni_spi_set_irq_mode(&ext->spi, 1);
+            /* Verify IRQ-mode SPI works; if GIC_SPI 357 is broken, fall back to zero-spin sleep+poll so touch never dies */
+            if (nvt_peek_frame_header(&ext->chip, peek) != 0) {
+                geni_spi_set_irq_mode(&ext->spi, 0);
+                res = "fw_ok_poll_fb";
+            }
         }
     }
     ext->last_counter = UINT32_MAX;
@@ -667,7 +718,7 @@ static void nvt_recover_chip(NVT_DEV_EXT *ext, const char *tag) {
     }
 
     /* Avoid spamming NTFS every 4s during healthy idle; always log Resume, reloads, heals, or abnormal GIC state. */
-    if (is_wd && !healed_gic && ok && stray_cnt == 0U && gi.en == 1U && gi.pend == 0U) {
+    if (is_wd && !healed_gic && !healed_spi_gic && ok && stray_cnt == 0U && gi.en == 1U && gi.pend == 0U) {
         ULONG cnt = ++ext->wd_alive_logs;
         if (cnt > 2U && (cnt % 64U) != 0U)
             return;
@@ -780,6 +831,13 @@ static VOID NTAPI NvtWatchdogThread(PVOID Context) {
         if (ext->gicd_va)
             (void)sm8550_gic_spi_state(ext->gicd_va, SM8550_GSIV_TLMM_SUMMARY, &gic_en, &gic_pend, &gic_act);
         BOOLEAN gic_wedged = (gic_en == 0U) || (gic_en == 1U && gic_pend == 1U && gic_act == 0U && cur_irq == last_irq);
+        if (!gic_wedged && ext->gicd_va && ext->spi_irq_obj && !ext->spi.poll_only) {
+            uint32_t s_en = 1U, s_pend = 0U, s_act = 0U;
+            if (sm8550_gic_spi_state(ext->gicd_va, SM8550_GSIV_QUP1_SE4, &s_en, &s_pend, &s_act)) {
+                if (s_en == 0U || (s_en == 1U && s_pend == 1U && s_act == 0U))
+                    gic_wedged = TRUE;
+            }
+        }
         if (cur_irq != last_irq) {
             idle_ticks = 0U;
         } else {
@@ -1005,15 +1063,22 @@ static NTSTATUS NvtStart(PDEVICE_OBJECT Dev, PDEVICE_OBJECT Pdo, NVT_DEV_EXT *ex
     ext->spi.irq_ctx = ext;
     ext->spi.sleep_us = nvt_spi_sleep_us;
     if (ext->spi_irq_obj) {
+        if (ext->gicd_va) {
+            SM8550_GIC_SPI_INFO sgi;
+            if (sm8550_gic_spi_info(ext->gicd_va, SM8550_GSIV_QUP1_SE4, &sgi) &&
+                sgi.en == 1U && sgi.prio > 0U && sgi.prio < 0xF0U) {
+                ext->saved_spi_gic_prio = sgi.prio;
+            }
+        }
         ext->spi.irq_arm = nvt_spi_irq_arm;
         ext->spi.irq_wait = nvt_spi_irq_wait;
         geni_spi_set_irq_mode(&ext->spi, 1);
         ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log",
-            "NvtStart v2.4.0.0: QUP1 SE4 GIC_SPI 357 CONNECTED (Linux 1:1 spi-geni-qcom SE_DMA IRQ mode, zero CPU spin)\r\n");
+            "NvtStart v2.4.1.0: QUP1 SE4 GIC_SPI 357 CONNECTED (Linux 1:1 SE_DMA IRQ + Exclusive-ISR-TRUE + GIC389 self-heal)\r\n");
     } else {
         geni_spi_set_irq_mode(&ext->spi, 0);
         ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log",
-            "NvtStart v2.4.0.0: QUP1 SE4 IRQ absent in ACPI -> sleep+poll fallback (update UEFI for 100% IRQ SE_DMA)\r\n");
+            "NvtStart v2.4.1.0: QUP1 SE4 IRQ absent in ACPI -> sleep+poll fallback (update UEFI for 100% IRQ SE_DMA)\r\n");
     }
 
     if (NT_SUCCESS(status)) {

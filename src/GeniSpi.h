@@ -217,6 +217,9 @@ struct geni_spi {
     volatile uint32_t irq_rx_pending;
     volatile uint32_t irq_active;
     volatile uint32_t irq_err;
+    volatile uint32_t irq_seq;
+    volatile uint32_t irq_done_seq;
+    volatile uint32_t missed_irq_count;
 };
 
 // Read-only: protocol, FIFO geometry, FIFO-disable flag, version. Safe to run before any register write; only valid when

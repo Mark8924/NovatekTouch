@@ -196,8 +196,8 @@ static void handle_rx(struct geni_spi *s, struct xfer *x) {
     x->rx_rem -= bytes;
 }
 
-static int wait_bit(struct geni_spi *s, uint32_t bit) {
-    for (unsigned n = 0; n < s->poll_limit; n++) {
+static int wait_bit_limit(struct geni_spi *s, uint32_t bit, unsigned limit) {
+    for (unsigned n = 0; n < limit; n++) {
         uint32_t st = rd(s, SE_GENI_M_IRQ_STATUS);
         if (st & bit) {
             wr(s, SE_GENI_M_IRQ_CLEAR, st);
@@ -209,11 +209,28 @@ static int wait_bit(struct geni_spi *s, uint32_t bit) {
 }
 
 static void recover(struct geni_spi *s) {
+    uint32_t saved_irq_en = rd(s, SE_IRQ_EN);
+    /* Mask SE_IRQ_EN during cancel/abort so NvtSpiIsr cannot steal CANCEL_DONE/ABORT_DONE */
+    wr(s, SE_IRQ_EN, 0);
+    (void)rd(s, SE_GENI_M_IRQ_STATUS);
     wr(s, SE_GENI_TX_WATERMARK_REG, 0);
     wr(s, SE_GENI_M_CMD_CTRL_REG, GENI_M_CMD_CANCEL);
-    if (wait_bit(s, GENI_M_CMD_CANCEL_DONE | GENI_M_CMD_DONE) == 0) return;
-    wr(s, SE_GENI_M_CMD_CTRL_REG, GENI_M_CMD_ABORT);
-    (void)wait_bit(s, GENI_M_CMD_ABORT_DONE | GENI_M_CMD_DONE);
+    unsigned lim = s->poll_limit < 5000U ? s->poll_limit : 5000U;
+    if (wait_bit_limit(s, GENI_M_CMD_CANCEL_DONE | GENI_M_CMD_DONE, lim) != 0) {
+        wr(s, SE_GENI_M_CMD_CTRL_REG, GENI_M_CMD_ABORT);
+        (void)wait_bit_limit(s, GENI_M_CMD_ABORT_DONE | GENI_M_CMD_DONE, lim);
+    }
+    if (s->use_dma) {
+        wr(s, SE_DMA_TX_FSM_RST, 1);
+        wr(s, SE_DMA_RX_FSM_RST, 1);
+    }
+    wr(s, SE_GENI_M_IRQ_CLEAR, 0xffffffffu);
+    wr(s, SE_GENI_S_IRQ_CLEAR, 0xffffffffu);
+    wr(s, SE_DMA_TX_IRQ_CLR, 0xffffffffu);
+    wr(s, SE_DMA_RX_IRQ_CLR, 0xffffffffu);
+    if (!s->poll_only)
+        wr(s, SE_IRQ_EN, saved_irq_en ? saved_irq_en : 0xffffffffu);
+    (void)rd(s, SE_GENI_M_IRQ_STATUS);
 }
 
 void geni_spi_set_irq_mode(struct geni_spi *s, int enable) {
@@ -258,6 +275,7 @@ int geni_spi_handle_irq(struct geni_spi *s) {
         (dma_rx_status & GENI_DMA_AHB_ERR) ||
         (m_irq & GENI_M_ERRORS)) {
         __atomic_store_n(&s->irq_err, 1U, __ATOMIC_RELEASE);
+        __atomic_store_n(&s->irq_done_seq, __atomic_load_n(&s->irq_seq, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
         __atomic_store_n(&s->irq_active, 0U, __ATOMIC_RELEASE);
         return 2;
     }
@@ -268,6 +286,7 @@ int geni_spi_handle_irq(struct geni_spi *s) {
 
     if (!__atomic_load_n(&s->irq_tx_pending, __ATOMIC_ACQUIRE) &&
         !__atomic_load_n(&s->irq_rx_pending, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&s->irq_done_seq, __atomic_load_n(&s->irq_seq, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
         __atomic_store_n(&s->irq_active, 0U, __ATOMIC_RELEASE);
         return 2;
     }
@@ -322,8 +341,10 @@ static int transfer_dma(struct geni_spi *s, const uint8_t *tx, uint8_t *rx, size
     wr(s, SE_DMA_RX_IRQ_CLR, 0xffffffffu);
 
     int use_irq = (!s->poll_only && s->irq_arm && s->irq_wait);
+    uint32_t seq = 0U;
     if (use_irq) {
-        /* Exact Linux spi-geni-qcom.c setup_se_xfer(): arm completion state BEFORE SE_GENI_M_CMD0 / DMA LEN */
+        /* Exact Linux spi-geni-qcom.c setup_se_xfer(): arm completion state & sequence BEFORE SE_GENI_M_CMD0 / DMA LEN */
+        seq = __atomic_add_fetch(&s->irq_seq, 1U, __ATOMIC_ACQ_REL);
         __atomic_store_n(&s->irq_err, 0U, __ATOMIC_RELAXED);
         __atomic_store_n(&s->irq_tx_pending, tx ? 1U : 0U, __ATOMIC_RELAXED);
         __atomic_store_n(&s->irq_rx_pending, rx ? 1U : 0U, __ATOMIC_RELAXED);
@@ -350,7 +371,21 @@ static int transfer_dma(struct geni_spi *s, const uint8_t *tx, uint8_t *rx, size
 
     int status = GENI_ERR_TIMEOUT;
     if (use_irq) {
-        int wr_rc = s->irq_wait(s->irq_ctx, 100U);
+        int wr_rc = GENI_ERR_TIMEOUT;
+        /* Ignore any stale DPC wakeup from an older transfer by matching irq_done_seq == seq */
+        for (unsigned tries = 0U; tries < 4U; tries++) {
+            if (__atomic_load_n(&s->irq_done_seq, __ATOMIC_ACQUIRE) == seq) {
+                wr_rc = 0;
+                break;
+            }
+            wr_rc = s->irq_wait(s->irq_ctx, 50U);
+            if (__atomic_load_n(&s->irq_done_seq, __ATOMIC_ACQUIRE) == seq) {
+                wr_rc = 0;
+                break;
+            }
+            if (wr_rc == GENI_ERR_TIMEOUT)
+                break;
+        }
         __atomic_store_n(&s->irq_active, 0U, __ATOMIC_RELEASE);
         if (wr_rc == 0 && !__atomic_load_n(&s->irq_err, __ATOMIC_ACQUIRE)) {
             /* Ensure SE_GENI_STATUS.M_ACTIVE has settled (typically already 0 on RX_DMA_DONE) */
@@ -362,8 +397,25 @@ static int transfer_dma(struct geni_spi *s, const uint8_t *tx, uint8_t *rx, size
                 if (s->se.delay_us) s->se.delay_us(s->se.ctx, 1);
             }
             if (status != 0) status = 0;
+        } else if (wr_rc == GENI_ERR_TIMEOUT) {
+            /* Check if DMA hardware actually completed while GIC_SPI 357 was masked/missed */
+            uint32_t ts = tx ? rd(s, SE_DMA_TX_IRQ_STAT) : 0U;
+            uint32_t rs = rx ? rd(s, SE_DMA_RX_IRQ_STAT) : 0U;
+            uint32_t ms = rd(s, SE_GENI_M_IRQ_STATUS);
+            int tx_ok = (!tx) || ((ts & GENI_DMA_DONE) != 0U) || !__atomic_load_n(&s->irq_tx_pending, __ATOMIC_ACQUIRE);
+            int rx_ok = (!rx) || ((rs & GENI_DMA_DONE) != 0U) || !__atomic_load_n(&s->irq_rx_pending, __ATOMIC_ACQUIRE);
+            int has_err = ((ts & GENI_DMA_AHB_ERR) || (rs & GENI_DMA_AHB_ERR) || (ms & GENI_M_ERRORS));
+            if (tx_ok && rx_ok && !has_err && !(rd(s, SE_GENI_STATUS) & GENI_STATUS_M_ACTIVE)) {
+                if (ts) wr(s, SE_DMA_TX_IRQ_CLR, ts);
+                if (rs) wr(s, SE_DMA_RX_IRQ_CLR, rs);
+                if (ms) wr(s, SE_GENI_M_IRQ_CLEAR, ms);
+                __atomic_fetch_add(&s->missed_irq_count, 1U, __ATOMIC_RELAXED);
+                status = 0;
+            } else {
+                status = GENI_ERR_TIMEOUT;
+            }
         } else {
-            status = (wr_rc == GENI_ERR_TIMEOUT) ? GENI_ERR_TIMEOUT : GENI_ERR_IO;
+            status = GENI_ERR_IO;
         }
     } else {
         /* Fallback polled path (used only during early boot FW load or if ACPI omits QUP1 SE4 IRQ).
