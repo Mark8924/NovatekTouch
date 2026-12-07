@@ -11,6 +11,7 @@ $count = 0
 $powered = 0
 $pending = $null
 $batteryProcess = $null
+$pairProcess = $null
 $bleLevel = $null
 $clock = [Diagnostics.Stopwatch]::StartNew()
 . "$PSScriptRoot\PenPlacement.ps1"
@@ -58,6 +59,35 @@ function Start-BatteryRead {
         $script:batteryProcess = [Diagnostics.Process]::Start($info)
         $script:readStarted = $clock.ElapsedMilliseconds
     } catch { Write-Verbose $_ }
+}
+
+function Start-DockPairing($dock) {
+    if ($ReplayFile) { "Pairing trigger: $dock"; return }
+    if ($pairProcess) {
+        if (!$pairProcess.HasExited) { return }
+        $pairProcess.Dispose()
+        $script:pairProcess = $null
+    }
+    $arguments = if ($PenAddress) { "--dock-change $PenAddress" } else { '--dock-change' }
+    $info = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSScriptRoot 'FindFocusPen.exe'), $arguments)
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    try {
+        $script:pairProcess = [Diagnostics.Process]::Start($info)
+        $script:pairStarted = $clock.ElapsedMilliseconds
+    } catch { Write-Verbose $_ }
+}
+
+function Receive-DockPairing {
+    if (!$pairProcess) { return }
+    if (!$pairProcess.HasExited) {
+        if ($clock.ElapsedMilliseconds - $pairStarted -lt 120000) { return }
+        try { $pairProcess.Kill() } catch [InvalidOperationException] {}
+    } elseif ($pairProcess.ExitCode -eq 7) {
+        Send-PenToast '发现多支焦点笔' '请运行 Pair-FocusPen.ps1 选择要配对的笔。'
+    }
+    $pairProcess.Dispose()
+    $script:pairProcess = $null
 }
 
 function Receive-BatteryRead {
@@ -120,7 +150,10 @@ function Read-Sample([string]$line) {
     $requiredSamples = if ($removed -or $attached) { 1 } else { 2 }
     if ($dock -and $dock -ne 'Offset' -and $count -ge $requiredSamples -and $stable -ne $dock) {
         if ($pending) { Publish-Move $pending; $script:pending = $null }
-        if ($stable) { $script:pending = @{Dock=$dock; Level=$null; BleLevel=$bleLevel; CachedLevel=$lastLevel; CachedAt=$lastLevelAt; Powered=$false; Since=$clock.ElapsedMilliseconds} }
+        if ($stable) {
+            Start-DockPairing $dock
+            $script:pending = @{Dock=$dock; Level=$null; BleLevel=$bleLevel; CachedLevel=$lastLevel; CachedAt=$lastLevelAt; Powered=$false; Since=$clock.ElapsedMilliseconds}
+        }
         $script:stable = $dock
         $script:placementReported = $false
     }
@@ -190,6 +223,7 @@ try {
                 for ($i = 0; $i -lt $lines.Count - 1; $i++) { Read-Sample $lines[$i] }
             }
             Receive-BatteryRead
+            Receive-DockPairing
             Publish-PlacementIfReady
             if ($pending) {
                 if ($pending.Dock -eq $candidate) { $pending.BleLevel = $bleLevel }
@@ -199,4 +233,12 @@ try {
         $waitMs = if ($pending) { 50 } else { 500 }
         $null = $watcher.WaitForChanged([IO.WatcherChangeTypes]::Changed, $waitMs)
     }
-} finally { Stop-BatteryRead; if ($watcher) { $watcher.Dispose() }; $mutex.ReleaseMutex(); $mutex.Dispose() }
+} finally {
+    Stop-BatteryRead
+    if ($pairProcess) {
+        try { if (!$pairProcess.HasExited) { $pairProcess.Kill() } } catch [InvalidOperationException] {} finally { $pairProcess.Dispose() }
+    }
+    if ($watcher) { $watcher.Dispose() }
+    $mutex.ReleaseMutex()
+    $mutex.Dispose()
+}

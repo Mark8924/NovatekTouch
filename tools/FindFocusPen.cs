@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Threading.Tasks;
+using System.Windows.Forms;
 using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.Advertisement;
 using Windows.Devices.Enumeration;
@@ -20,7 +22,7 @@ class FindFocusPen {
         catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
     }
 
-    static async Task<int> SelectPen() {
+    static async Task<List<KeyValuePair<ulong, BluetoothAddressType>>> ScanNamed(int milliseconds) {
         var candidates = new SortedDictionary<ulong, BluetoothAddressType>();
         var watcher = new BluetoothLEAdvertisementWatcher { ScanningMode = BluetoothLEScanningMode.Active };
         watcher.Received += (sender, adv) => {
@@ -28,12 +30,15 @@ class FindFocusPen {
                 lock (candidates) candidates[adv.BluetoothAddress] = adv.BluetoothAddressType;
             }
         };
-        Console.WriteLine("Scanning for 20 seconds. Briefly dock and undock your Xiaomi Focus Pen now.");
         watcher.Start();
-        try { await Task.Delay(20000); }
+        try { await Task.Delay(milliseconds); }
         finally { watcher.Stop(); }
-        List<KeyValuePair<ulong, BluetoothAddressType>> pens;
-        lock (candidates) pens = new List<KeyValuePair<ulong, BluetoothAddressType>>(candidates);
+        lock (candidates) return new List<KeyValuePair<ulong, BluetoothAddressType>>(candidates);
+    }
+
+    static async Task<int> SelectPen() {
+        Console.WriteLine("Scanning for 20 seconds. Briefly dock and undock your Xiaomi Focus Pen now.");
+        var pens = await ScanNamed(20000);
         if (pens.Count == 0) {
             Console.Error.WriteLine("No named Xiaomi Focus Pen found. Check Bluetooth and retry while undocking the pen.");
             return 2;
@@ -43,6 +48,17 @@ class FindFocusPen {
         int index;
         if (!int.TryParse(Console.ReadLine(), out index) || index < 1 || index > pens.Count) return 2;
         return await Connect(pens[index - 1].Key, pens[index - 1].Value);
+    }
+
+    static async Task<int> DockChanged(ulong? preferred) {
+        if (preferred.HasValue) {
+            // The configured battery address is a public address for this pen.
+            return await OpenPen(preferred.Value, BluetoothAddressType.Public, true);
+        }
+        var pens = await ScanNamed(5000);
+        if (pens.Count == 0) return 2;
+        if (pens.Count > 1) return 7;
+        return await OpenPen(pens[0].Key, pens[0].Value, true);
     }
 
     static async Task<int> Connect(ulong address, BluetoothAddressType type) {
@@ -57,35 +73,50 @@ class FindFocusPen {
             if (await Task.WhenAny(seen.Task, Task.Delay(120000)) != seen.Task) {
                 Console.WriteLine("No connectable advertisement from the target within 120s"); return 2;
             }
+            return await OpenPen(address, type, false);
+            } finally { scan.Stop(); }
+    }
+
+    static async Task<int> OpenPen(ulong address, BluetoothAddressType type, bool fromDock) {
             using (var pen = await Complete(BluetoothLEDevice.FromBluetoothAddressAsync(address, type))) {
                 if (pen == null) { Console.WriteLine("BLE endpoint unavailable"); return 3; }
                 Console.WriteLine("Endpoint={0} connection={1}", pen.Name, pen.ConnectionStatus);
                 if (!string.Equals(pen.Name, "Xiaomi Focus Pen", StringComparison.OrdinalIgnoreCase)) return 4;
+                var pairing = pen.DeviceInformation.Pairing;
+                if (fromDock && pairing.IsPaired && pen.ConnectionStatus == BluetoothConnectionStatus.Connected) return 0;
                 var hid = await Complete(pen.GetGattServicesForUuidAsync(new Guid("00001812-0000-1000-8000-00805f9b34fb"), BluetoothCacheMode.Uncached));
                 Console.WriteLine("HID query={0} count={1} link={2}", hid.Status, hid.Services.Count, pen.ConnectionStatus);
                 try {
                     if (pen.ConnectionStatus != BluetoothConnectionStatus.Connected) return 5;
-                    var pairing = pen.DeviceInformation.Pairing;
                     Console.WriteLine("Paired={0} canPair={1}", pairing.IsPaired, pairing.CanPair);
                     if (!pairing.IsPaired && pairing.CanPair) {
+                        if (fromDock && MessageBox.Show(string.Format("要配对附近的 Xiaomi Focus Pen（{0:X12}）吗？", address),
+                            "Xiaomi Focus Pen", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                            MessageBoxDefaultButton.Button2) != DialogResult.Yes) return 8;
                         var custom = pairing.Custom;
                         custom.PairingRequested += (s, request) => {
                             Console.WriteLine("Pairing ceremony=" + request.PairingKind);
                             if (request.PairingKind == DevicePairingKinds.ConfirmOnly) request.Accept();
                         };
                         var result = await Complete(custom.PairAsync(DevicePairingKinds.ConfirmOnly));
-                         Console.WriteLine("Pairing result=" + result.Status);
+                        Console.WriteLine("Pairing result=" + result.Status);
                         if (result.Status != DevicePairingResultStatus.Paired && result.Status != DevicePairingResultStatus.AlreadyPaired) return 6;
                     } else if (!pairing.IsPaired) return 6;
                 } finally {
                     foreach (var service in hid.Services) service.Dispose();
                 }
             }
-            } finally { scan.Stop(); }
             return 0;
     }
 
     static async Task<int> Run(string[] args) {
+        if (args.Length >= 1 && args[0] == "--dock-change") {
+            if (args.Length == 1) return await DockChanged(null);
+            ulong address;
+            if (args.Length != 2 || args[1].Length != 12 || !ulong.TryParse(args[1], NumberStyles.AllowHexSpecifier,
+                CultureInfo.InvariantCulture, out address)) return 2;
+            return await DockChanged(address);
+        }
         if (args.Length == 1 && args[0] == "--select") return await SelectPen();
         if (args.Length == 2 && args[0] == "--connect")
             return await Connect(Convert.ToUInt64(args[1].Replace(":", ""), 16), BluetoothAddressType.Public);
