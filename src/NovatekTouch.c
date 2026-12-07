@@ -604,7 +604,7 @@ static VOID NvtReleaseAllContacts(NVT_DEV_EXT *ext);
 static VOID NvtLogModeTransition(LONG mode) {
     ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log",
                  mode == NVT_EMIT_PTP_TOUCHPAD
-                     ? "PanelState: mode -> 12.4in PTP_Touchpad (Second-screen-only)\r\n"
+                     ? "PanelState: mode -> Precision Touchpad + absolute pen (Second-screen-only)\r\n"
                      : (mode == NVT_EMIT_TOUCHSCREEN
                             ? "PanelState: mode -> Touchscreen\r\n"
                             : "PanelState: mode -> Suppressed (display off)\r\n"));
@@ -746,7 +746,8 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
     unsigned dtype = ext->frame_buf[NVT_THP_HEADER_LEN + 0x38U];
     NvtSyncEmitMode(ext);
     if (dtype == 0x1DU) {
-        if (ext->active_emit_mode != NVT_EMIT_TOUCHSCREEN) return;
+        /* Pen coordinates stay absolute even when fingers drive the touchpad. */
+        if (ext->active_emit_mode == NVT_EMIT_SUPPRESSED) return;
         uint16_t x = ext->pen_x, y = ext->pen_y;
         int signal[2] = {0};
         LARGE_INTEGER freq;

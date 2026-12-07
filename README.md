@@ -3,11 +3,13 @@
 > [!CAUTION]
 > **分发声明：请勿将本项目及其发布文件发布或转载至酷安，严禁使用任何中国的网盘进行分发。**
 
-Novatek NT36532E GENI SPI touchscreen, Precision Touchpad, and Xiaomi Pen stylus driver (`NovatekTouch.inf`, v2.4.3.0) for Windows 11 ARM64 on Xiaomi Pad 6S Pro (`sheng`).
+Novatek NT36532E GENI SPI touchscreen, Precision Touchpad, and Xiaomi Pen stylus driver (`NovatekTouch.inf`, v2.4.3.1) for Windows 11 ARM64 on Xiaomi Pad 6S Pro (`sheng`).
 
 ## Xiaomi Focus Pen (M80p)
 
-The touchscreen supplies pen coordinates. A paired standard Focus Pen supplies pressure over Bluetooth LE HID report 5. The user-mode bridge forwards pressure to the touchscreen's vendor HID collection (`Col06`) using feature report `0x0B`. The driver combines the two inputs into Windows pen report `0x0A`. Pen input is enabled when the internal panel is active; second-screen-only mode retains the Precision Touchpad. Keep the bridge running for ink and pressure.
+The touchscreen supplies pen coordinates. A paired standard Focus Pen supplies pressure over Bluetooth LE HID report 5. The user-mode bridge forwards pressure to the touchscreen's vendor HID collection (`Col06`) using feature report `0x0B`. The driver combines the two inputs into Windows pen report `0x0A`. Keep the bridge running for ink and pressure.
+
+In **Second screen only** mode, the tablet surface works as a pen tablet: the pen still reports absolute coordinates, hover, pressure and barrel-button state to Windows Ink, while fingers use the Precision Touchpad. Windows handles mapping the pen coordinates to the display. Switching back to the internal panel restores finger touchscreen input. Both pen and finger input are suppressed when both displays are off.
 
 Hover requires a pen report received within the last 250 ms, including zero-pressure samples. When upgrading from 2.3.x, rebuild the tools with `tools\Build-PenTools.ps1` and reinstall the enabled bridge tasks with `tools\Install-PenTasks.ps1 -Pressure -Buttons`. The old bridges target a different collection and report IDs.
 
