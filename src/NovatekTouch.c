@@ -74,8 +74,8 @@ typedef struct _NVT_HID_TOUCH_REPORT {
 typedef struct _NVT_HID_PTP_CONTACT {
     uint8_t  flags;         /* bit 0 = confidence, bit 1 = tip switch */
     uint8_t  contact_id;
-    uint16_t x;             /* 0 .. 30479 (mapped to 4.724 in / 120.0 mm WHLK PTP surface) */
-    uint16_t y;             /* 0 .. 20319 (mapped to 3.150 in /  80.0 mm WHLK PTP surface) */
+    uint16_t x;             /* 0 .. 30479 (1:1 true physical 10.374 in / 263.5 mm) */
+    uint16_t y;             /* 0 .. 20319 (1:1 true physical  6.917 in / 175.7 mm) */
 } NVT_HID_PTP_CONTACT;
 
 typedef struct _NVT_HID_PTP_REPORT {
@@ -123,9 +123,10 @@ static const uint8_t g_NvtThqaBlob[256] = {
     0xC0
 
 /* Windows 11 WHLK Precision Touchpad Finger item:
- * Uses WHLK-validated English Linear (0.001 in) 4.724 in x 3.150 in (120.0 mm x 80.0 mm, exact 3:2)
- * so win32kbase PTP dimension validation accepts it (263.5 mm tablet width exceeds win32k PTP max!)
- * and provides comfortable 1-swipe cursor travel across 4K/2K/1080p external displays. */
+ * Reports true 1:1 physical panel dimensions in English Linear (0.001 in):
+ * 10.374 in x 6.917 in (263.5 mm x 175.7 mm, exact 3:2) so finger travel on the
+ * 12.4 in glass matches standard laptop touchpads and NanosicKeyboard 1:1 at
+ * Windows default CursorSpeed (5/10). */
 #define HID_PTP_FINGER_ITEM \
     0x05, 0x0D, 0x09, 0x22, 0xA1, 0x02, /* Usage Page (Digitizer), Usage (Finger), Collection (Logical) */ \
     0x15, 0x00, 0x25, 0x01, 0x35, 0x00, 0x45, 0x01, 0x55, 0x00, 0x65, 0x00, \
@@ -135,8 +136,8 @@ static const uint8_t g_NvtThqaBlob[256] = {
     0x75, 0x06, 0x95, 0x01, 0x81, 0x03, /*   Padding (6 bits) */ \
     0x09, 0x51, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x35, 0x00, 0x46, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02, /* Contact ID */ \
     0x05, 0x01, 0x55, 0x0D, 0x65, 0x13, /*   Generic Desktop, UnitExp -3, English Linear (0.001 in) */ \
-    0x09, 0x30, 0x15, 0x00, 0x26, 0x0F, 0x77, 0x35, 0x00, 0x46, 0x74, 0x12, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02, /* X: 0..30479, 4.724 in (120 mm) */ \
-    0x09, 0x31, 0x15, 0x00, 0x26, 0x5F, 0x4F, 0x35, 0x00, 0x46, 0x4E, 0x0C, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02, /* Y: 0..20319, 3.150 in (80 mm) */ \
+    0x09, 0x30, 0x15, 0x00, 0x26, 0x0F, 0x77, 0x35, 0x00, 0x46, 0x86, 0x28, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02, /* X: 0..30479, 10.374 in (263.5 mm) */ \
+    0x09, 0x31, 0x15, 0x00, 0x26, 0x5F, 0x4F, 0x35, 0x00, 0x46, 0x05, 0x1B, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02, /* Y: 0..20319,  6.917 in (175.7 mm) */ \
     0x55, 0x00, 0x65, 0x00, \
     0xC0
 
