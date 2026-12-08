@@ -1,27 +1,22 @@
 ﻿param([ValidatePattern('^[0-9A-Fa-f]{12}$')][string]$PenAddress, [ValidateRange(1,120)][int]$TimeoutSeconds = 20)
 
 # Read only new diagnostics so a stopped driver cannot return stale state.
-$path = Join-Path $env:PUBLIC 'qcom_audio.log'
+. "$PSScriptRoot\PenTelemetry.ps1"
 $batteryTool = Join-Path $PSScriptRoot 'ReadPenBattery.exe'
 $batteryRead = $null
 $result = [ordered]@{ Dock = 'Unknown'; Charge = 'Unknown'; BatteryPercent = $null }
 . "$PSScriptRoot\PenPlacement.ps1"
 $placement = @{Count=0; Last=0; Start=0}
 $bleLevel = $null
-$stream = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+$cursor = @{}
 try {
-    $stream.Position = $stream.Length
-    $reader = [IO.StreamReader]::new($stream)
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $previous = 'Unknown'
     $count = 0
     $poweredSamples = 0
-    $pending = ''
     while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
-        $lines = ($pending + $reader.ReadToEnd()) -split "`n"
-        $pending = $lines[-1]
-        for ($i = 0; $i -lt $lines.Count - 1; $i++) {
-            if ($lines[$i] -notmatch '^\[PEN\] valid=(\d+) iout=(\d+) vout=(\d+) soc=(\d+) hall3=(\d+) hall4=(\d+) ss=(\d+) err=(\d+)\s*$') { continue }
+        foreach ($line in (Read-PenTelemetry $cursor)) {
+            if ($line -notmatch '^\[PEN\] valid=(\d+) iout=(\d+) vout=(\d+) soc=(\d+) hall3=(\d+) hall4=(\d+) ss=(\d+) err=(\d+)\s*$') { continue }
             $valid = [int]$Matches[1]
             $dock = Get-PenPlacement $valid $Matches[5] $Matches[6] $Matches[8]
             if ($dock -eq $previous) { $count++ } else { $count = 1 }
@@ -78,6 +73,5 @@ try {
     if ($batteryRead) {
         try { if (!$batteryRead.HasExited) { $batteryRead.Kill() } } finally { $batteryRead.Dispose() }
     }
-    $stream.Dispose()
 }
 [pscustomobject]$result

@@ -43,6 +43,7 @@ if ($Dock) {
             if ($worker) { $worker.Kill(); $worker.WaitForExit() }
         }
     New-Item -ItemType Directory -Force $dir | Out-Null
+    Copy-Item "$PSScriptRoot\pen-dock\PenTelemetry.ps1" $dir -Force
     Copy-Item "$out\ReadPenBattery.exe", "$out\FindFocusPen.exe", "$PSScriptRoot\pen-dock\Watch-PenDock.ps1", "$PSScriptRoot\pen-dock\Get-PenDockState.ps1", "$PSScriptRoot\pen-dock\PenPlacement.ps1" $dir -Force
     $key = 'HKCU:\Software\Classes\AppUserModelId\Sheng.M80p.PenDock'
     New-Item $key -Force | Out-Null

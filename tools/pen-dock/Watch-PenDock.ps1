@@ -1,7 +1,7 @@
 ﻿param([ValidatePattern('^[0-9A-Fa-f]{12}$')][string]$PenAddress, [string]$ReplayFile, [switch]$CheckNotification)
 $ErrorActionPreference = 'Stop'
 $appId = 'Sheng.M80p.PenDock'
-$log = Join-Path $env:PUBLIC 'qcom_audio.log'
+. "$PSScriptRoot\PenTelemetry.ps1"
 $batteryTool = Join-Path $PSScriptRoot 'ReadPenBattery.exe'
 $lastLevel = $null
 $lastLevelAt = $null
@@ -201,26 +201,10 @@ $mutex = [Threading.Mutex]::new($false, 'Local\Sheng.M80p.PenDock')
 try { $owned = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $owned = $true }
 if (!$owned) { $mutex.Dispose(); return }
 try {
-    $watcher = [IO.FileSystemWatcher]::new((Split-Path $log), (Split-Path $log -Leaf))
-    $watcher.NotifyFilter = [IO.NotifyFilters]'Size,LastWrite'
-    $offset = -1L
-    $partial = ''
+    $cursor = @{}
     while ($true) {
         try {
-            $file = [IO.File]::Open($log,'Open','Read',([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
-            try {
-                if ($offset -lt 0) { $offset = $file.Length }
-                if ($file.Length -lt $offset) { $offset = 0L; $partial = ''; $count = 0 }
-                $file.Position = $offset
-                $reader = [IO.StreamReader]::new($file)
-                $chunk = $reader.ReadToEnd()
-                $offset = $file.Position
-            } finally { $file.Dispose() }
-            if ($chunk) {
-                $lines = ($partial + $chunk) -split "`n"
-                $partial = $lines[-1]
-                for ($i = 0; $i -lt $lines.Count - 1; $i++) { Read-Sample $lines[$i] }
-            }
+            foreach ($line in (Read-PenTelemetry $cursor)) { Read-Sample $line }
             Receive-BatteryRead
             Receive-DockPairing
             Publish-PlacementIfReady
@@ -230,14 +214,13 @@ try {
             }
         } catch [IO.IOException] { Write-Verbose $_ }
         $waitMs = if ($pending) { 50 } else { 500 }
-        $null = $watcher.WaitForChanged([IO.WatcherChangeTypes]::Changed, $waitMs)
+        Start-Sleep -Milliseconds $waitMs
     }
 } finally {
     Stop-BatteryRead
     if ($pairProcess) {
         try { if (!$pairProcess.HasExited) { $pairProcess.Kill() } } catch [InvalidOperationException] {} finally { $pairProcess.Dispose() }
     }
-    if ($watcher) { $watcher.Dispose() }
     $mutex.ReleaseMutex()
     $mutex.Dispose()
 }

@@ -42,7 +42,7 @@ In Windows PowerShell, run `tools\Build-PenTools.ps1` and `tools\Install-PenTask
 
 Both the pressure bridge and the optional dock notification task start silently at sign-in.
 
-The optional [dock and battery tools](tools/pen-dock) use tablet-side Hall and transmitter readings. Apply `tools/pen-dock/qcomaudio-pen.patch` to [QcomAudio at da417b1](https://github.com/SharkyWoA/QcomAudio/tree/da417b121c3d581faacd46078cc011949765397b), build the ARM64 driver with `BM_PEN_DIAGNOSTICS=1` on all compilation units and C11 enabled on C sources, then sign and install the driver. The watcher reads new `[PEN]` lines from `%PUBLIC%\qcom_audio.log`.
+The optional [dock and battery tools](tools/pen-dock) use tablet-side Hall and transmitter readings from [QcomAudio 2.3.5.1](https://github.com/ks114514/QcomAudio/tree/feat/m80p-pen-dock). The watcher reads the driver's volatile `PenTelemetry\SampleV1` registry value. The earlier 2.3.3.1 diagnostics build is supported through its `[PEN]` log records. After updating these tools, reinstall the `-Dock` task to deploy the matching reader.
 
 With that driver installed and Bluetooth enabled, run `tools\Build-PenTools.ps1` followed by `tools\Install-PenTasks.ps1 -Dock`. Each confirmed attach or detach starts a background Bluetooth lookup. With an optional `-PenAddress` the watcher targets that pen directly. Otherwise it scans for nearby devices advertising as `Xiaomi Focus Pen`. A new pen prompts for confirmation, and a previously paired pen can reconnect silently. If multiple pens advertise, use `tools\Pair-FocusPen.ps1` to select one. The first sensor reading establishes the starting position. Repeated readings do not launch more lookups.
 
