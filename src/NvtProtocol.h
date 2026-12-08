@@ -36,6 +36,8 @@ struct nvt_map {
     struct nvt_reg enb_casc;
 };
 
+enum nvt_pen_scan { NVT_PEN_OFF, NVT_PEN_ON, NVT_PEN_UNKNOWN };
+
 struct nvt_chip {
     const struct nvt_bus *bus;
     uint8_t *scratch;                 // transmit buffer: caller supplied, at least NVT_TRANSFER_LEN + 8 bytes
@@ -62,6 +64,9 @@ struct nvt_chip {
     int32_t sram_first_bad[2];        // full read-back of ILM/DLM: first differing byte offset (-1 none)
     uint32_t sram_bad[2], sram_crc[2];// differing byte count and the CRC of the read-back words (same algorithm as the image CRC)
     unsigned reset_retries;           // reset-state polls before giving up (0 = the vendor's 10); one poll every 10 ms
+    unsigned pen_stage;               // 0 not attempted, 1 enable THP, 2 select M80p, 3 both acknowledged
+    int pen_rc;
+    enum nvt_pen_scan pen_scan;
 };
 
 struct nvt_fw_partition {
@@ -113,13 +118,14 @@ struct nvt_fw_info {
 int nvt_get_fw_info(struct nvt_chip *c, struct nvt_fw_info *info);
 // Host command {0xbf, cmd, 0, lo, hi} at the event buffer; the firmware clears the first byte when it has taken it.
 int nvt_set_custom_cmd(struct nvt_chip *c, uint8_t cmd, uint16_t value);
+int nvt_sync_pen_scan(struct nvt_chip *c, int wanted);
 int nvt_set_doze_delay(struct nvt_chip *c, uint16_t value);
 int nvt_start_scanning(struct nvt_chip *c, struct nvt_fw_info *info);
 // Header integrity of a THP frame: the CRC/marker words at header+4/+8 and their complements at +12/+16.
 int nvt_frame_header_valid(const uint8_t *frame);
 // A frame is announced by a 32-byte window of its THP header (frame[NVT_THP_HEADER_LEN..+32)): cheap to read, it carries the
 // integrity words, the counter and the type, so the full 5 KB frame is only read when it is new.
-#define NVT_THP_PEEK_LEN 32
+#define NVT_THP_PEEK_LEN 57 /* through the payload type at offset 0x38 */
 int nvt_peek_frame_header(struct nvt_chip *c, uint8_t *hdr);   // hdr: NVT_THP_PEEK_LEN bytes
 int nvt_peek_valid(const uint8_t *hdr);
 unsigned nvt_peek_counter(const uint8_t *hdr);

@@ -342,11 +342,57 @@ int nvt_set_doze_delay(struct nvt_chip *c, uint16_t value) {
     uint8_t b[2]={(uint8_t)value,(uint8_t)(value>>8)};
     return nvt_write(c,NVT_DOZE_DELAY_ADDR,b,sizeof b);
 }
+/* M80p needs both the THP scan enable and a separate model selection. */
+static int nvt_enable_m80p(struct nvt_chip *c) {
+    c->pen_stage = 1;
+    int status = nvt_set_custom_cmd(c, 0x04, 1);
+    if (status) return c->pen_rc = status;
+    c->pen_stage = 2;
+    const uint32_t addr = c->map->event_buf + NVT_EVENT_HOST_CMD;
+    const uint8_t select_m80p[] = {0x7b, 1};
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        uint8_t ack = 0xff;
+        status = nvt_write(c, addr, select_m80p, sizeof(select_m80p));
+        if (status) return c->pen_rc = status;
+        delay(c, 10);
+        status = nvt_read(c, addr, &ack, 1);
+        if (status) return c->pen_rc = status;
+        if (!ack) {
+            c->pen_stage = 3;
+            return c->pen_rc = 0;
+        }
+    }
+    return c->pen_rc = NVT_ERR_TIMEOUT;
+}
+
+/* Called only by initialization or the SPI input thread. An unacknowledged
+ * write may have reached the chip, so explicitly restore finger mode. */
+int nvt_sync_pen_scan(struct nvt_chip *c, int wanted) {
+    if (c->pen_scan == NVT_PEN_UNKNOWN || (!wanted && c->pen_scan == NVT_PEN_ON)) {
+        c->pen_scan = NVT_PEN_UNKNOWN;
+        int rc = nvt_set_custom_cmd(c, 0x04, 0);
+        if (rc) return rc;
+        c->pen_scan = NVT_PEN_OFF;
+    }
+    if (!wanted || c->pen_scan == NVT_PEN_ON) return 0;
+    int rc = nvt_enable_m80p(c);
+    if (rc) {
+        c->pen_scan = NVT_PEN_UNKNOWN;
+        if (!nvt_set_custom_cmd(c, 0x04, 0)) c->pen_scan = NVT_PEN_OFF;
+        return rc;
+    }
+    c->pen_scan = NVT_PEN_ON;
+    return 0;
+}
+
 int nvt_start_scanning(struct nvt_chip *c, struct nvt_fw_info *info) {
+    c->pen_scan = NVT_PEN_UNKNOWN;
+    c->pen_stage = 0;
+    c->pen_rc = 0;
     int r=nvt_get_fw_info(c,info);                 // a bad info block is reported but does not stop the sequence
     int info_err=r;
     if (r==NVT_ERR_BUS) return r;
-    (void)nvt_set_custom_cmd(c,0x04,0x00);               // ensure finger THP matrix mode (disable 0x1d stylus frames)
+    if ((r=nvt_sync_pen_scan(c,0))) return r;            // start in finger THP matrix mode
     if ((r=nvt_set_custom_cmd(c,0x19,0x00))) return r;   // idle baseline update
     if ((r=nvt_set_doze_delay(c,120))) return r;
     if ((r=nvt_set_custom_cmd(c,0x01,0x02))) return r;   // doze mode

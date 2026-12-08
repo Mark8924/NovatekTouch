@@ -7,3 +7,8 @@ filter) and is distributed under the same license.
 
 The NT36xxx bus protocol facts (register framing, reset values, event-buffer layout) were derived from reading the
 Linux driver drivers/input/touchscreen/nt36532e (GPL-2.0-or-later, Novatek, Inc.). No code is copied from it.
+
+M80pHover.h adapts the M80p channel layout, electrode centers and tip coordinate calculation from
+ianchb/xiaomi-sheng-thp, src/nvt_stylus.cpp at 34046210932d654a4c0df0121ecc31c008f8148c.
+The Windows implementation uses integer arithmetic, aligns partial axis updates and reports HID coordinates.
+See LICENSES/Apache-2.0.txt for the license on this adapted code.
