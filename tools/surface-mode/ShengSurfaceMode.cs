@@ -1,0 +1,457 @@
+// SPDX-License-Identifier: Apache-2.0
+// Tray & CLI utility for Xiaomi Pad 6S Pro (sheng) Second-screen-only surface modes:
+//   0 = Off (all finger & pen input suppressed)
+//   1 = Touchpad (12.4" 1:1 Windows Precision Touchpad)
+//   2 = Pen Tablet (palm-suppressed hover + 8192-level pressure + aspect-ratio aligned)
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
+
+class ShengSurfaceMode : NativeWindow {
+    const string RegPath = @"Software\Sheng\SurfaceMode";
+    const string RegValue = "ExtMode";
+    const string MutexName = @"Local\Sheng.M80p.SurfaceMode";
+    const byte ReportIdExtMode = 0x0D;
+    const byte ReportIdPenAspect = 0x0E;
+    const double PanelWidthMm = 263.5;
+    const double PanelHeightMm = 175.7;
+    const int PanelRatioQ12 = 6144; // (30480 * 4096) / 20320
+
+    static readonly Guid HidGuid = new Guid("4d1e55b2-f16f-11cf-88cb-001111000030");
+    static readonly uint WmSyncMsg = RegisterWindowMessage("ShengSurfaceModeSync");
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct SP_DEVICE_INTERFACE_DATA {
+        public int cbSize;
+        public Guid InterfaceClassGuid;
+        public int Flags;
+        public IntPtr Reserved;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct DEVMODE {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+        public short dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra;
+        public int dmFields, dmPositionX, dmPositionY, dmDisplayOrientation, dmDisplayFixedOutput;
+        public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+        public short dmLogPixels;
+        public int dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
+    }
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    static extern IntPtr SetupDiGetClassDevs(ref Guid classGuid, IntPtr enumerator, IntPtr hwndParent, uint flags);
+    [DllImport("setupapi.dll", SetLastError = true)]
+    static extern bool SetupDiEnumDeviceInterfaces(IntPtr devInfo, IntPtr devInfoData, ref Guid guid, uint index, ref SP_DEVICE_INTERFACE_DATA data);
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool SetupDiGetDeviceInterfaceDetail(IntPtr devInfo, ref SP_DEVICE_INTERFACE_DATA data, IntPtr detail, uint detailSize, out uint requiredSize, IntPtr devInfoData);
+    [DllImport("setupapi.dll", SetLastError = true)]
+    static extern bool SetupDiDestroyDeviceInfoList(IntPtr devInfo);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr sec, uint open, uint flags, IntPtr tmpl);
+    [DllImport("hid.dll", SetLastError = true)]
+    static extern bool HidD_SetFeature(SafeFileHandle handle, byte[] data, int size);
+    [DllImport("hid.dll", SetLastError = true)]
+    static extern bool HidD_GetFeature(SafeFileHandle handle, byte[] data, int size);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern bool EnumDisplaySettings(string deviceName, int modeNum, ref DEVMODE devMode);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern uint RegisterWindowMessage(string lpString);
+    [DllImport("user32.dll")]
+    static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")]
+    static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool DestroyIcon(IntPtr hIcon);
+
+    static string FindCol06Path() {
+        Guid g = HidGuid;
+        IntPtr info = SetupDiGetClassDevs(ref g, IntPtr.Zero, IntPtr.Zero, 0x12); // DIGCF_PRESENT | DIGCF_DEVICEINTERFACE
+        if (info == IntPtr.Zero || info == new IntPtr(-1)) return null;
+        try {
+            var data = new SP_DEVICE_INTERFACE_DATA { cbSize = Marshal.SizeOf(typeof(SP_DEVICE_INTERFACE_DATA)) };
+            for (uint i = 0; SetupDiEnumDeviceInterfaces(info, IntPtr.Zero, ref g, i, ref data); i++) {
+                uint req = 0;
+                SetupDiGetDeviceInterfaceDetail(info, ref data, IntPtr.Zero, 0, out req, IntPtr.Zero);
+                if (req < 8 || req > 4096) continue;
+                IntPtr buf = Marshal.AllocHGlobal((int)req);
+                try {
+                    // On 64-bit Windows, SP_DEVICE_INTERFACE_DETAIL_DATAW.cbSize is 8 (4-byte DWORD + 2-byte WCHAR + 2-byte pad).
+                    Marshal.WriteInt32(buf, IntPtr.Size == 8 ? 8 : 6);
+                    if (SetupDiGetDeviceInterfaceDetail(info, ref data, buf, req, out req, IntPtr.Zero)) {
+                        string path = Marshal.PtrToStringUni(IntPtr.Add(buf, 4));
+                        if (path != null && path.IndexOf("nvtk3653&col06", StringComparison.OrdinalIgnoreCase) >= 0) {
+                            return path;
+                        }
+                    }
+                } finally {
+                    Marshal.FreeHGlobal(buf);
+                }
+            }
+        } finally {
+            SetupDiDestroyDeviceInfoList(info);
+        }
+        return null;
+    }
+
+    static int LoadSavedMode() {
+        try {
+            using (var k = Registry.CurrentUser.OpenSubKey(RegPath)) {
+                if (k != null) {
+                    object v = k.GetValue(RegValue);
+                    if (v is int && (int)v >= 0 && (int)v <= 2) return (int)v;
+                }
+            }
+        } catch {}
+        return 1; // Default: Touchpad (backwards-compatible)
+    }
+
+    static void SaveMode(int mode) {
+        try {
+            using (var k = Registry.CurrentUser.CreateSubKey(RegPath)) {
+                if (k != null) k.SetValue(RegValue, mode, RegistryValueKind.DWord);
+            }
+        } catch {}
+    }
+
+    static void QueryPrimaryPixels(out int width, out int height) {
+        width = 0; height = 0;
+        try {
+            var primary = Screen.PrimaryScreen;
+            if (primary != null) {
+                var dm = new DEVMODE { dmSize = (short)Marshal.SizeOf(typeof(DEVMODE)) };
+                if (EnumDisplaySettings(primary.DeviceName, -1, ref dm) && dm.dmPelsWidth > 0 && dm.dmPelsHeight > 0) {
+                    width = dm.dmPelsWidth;
+                    height = dm.dmPelsHeight;
+                    return;
+                }
+                width = primary.Bounds.Width;
+                height = primary.Bounds.Height;
+            }
+        } catch {}
+    }
+
+    static ushort EncodeRatioQ12(int width, int height) {
+        if (width <= 0 || height <= 0) return 0;
+        long q = ((long)width * 4096L + (height / 2)) / height;
+        if (q < 512) q = 512;
+        if (q > 32767) q = 32767;
+        return (ushort)q;
+    }
+
+    static void ComputeActiveMm(ushort q12, out double wMm, out double hMm) {
+        wMm = PanelWidthMm;
+        hMm = PanelHeightMm;
+        if (q12 < 512 || q12 > 32767 || q12 == PanelRatioQ12) return;
+        if (q12 > PanelRatioQ12) {
+            hMm = PanelWidthMm * 4096.0 / q12;
+        } else {
+            wMm = PanelHeightMm * q12 / 4096.0;
+        }
+    }
+
+    static bool PushToDriver(int extMode, ushort ratioQ12, out byte activeFlags, out ushort readBackQ12) {
+        activeFlags = 0;
+        readBackQ12 = 0;
+        string path = FindCol06Path();
+        if (path == null) return false;
+        using (var h = CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
+            if (h.IsInvalid) return false;
+            byte[] aspect = new byte[] { ReportIdPenAspect, (byte)(ratioQ12 & 0xFF), (byte)(ratioQ12 >> 8) };
+            byte[] mode = new byte[] { ReportIdExtMode, (byte)extMode, 0 };
+            if (!HidD_SetFeature(h, aspect, 3)) return false;
+            if (!HidD_SetFeature(h, mode, 3)) return false;
+            byte[] qMode = new byte[] { ReportIdExtMode, 0, 0 };
+            if (HidD_GetFeature(h, qMode, 3)) activeFlags = qMode[2];
+            byte[] qAsp = new byte[] { ReportIdPenAspect, 0, 0 };
+            if (HidD_GetFeature(h, qAsp, 3)) readBackQ12 = (ushort)(qAsp[1] | (qAsp[2] << 8));
+            return true;
+        }
+    }
+
+    static bool ReadFromDriver(out int extMode, out byte activeFlags, out ushort ratioQ12) {
+        extMode = -1; activeFlags = 0; ratioQ12 = 0;
+        string path = FindCol06Path();
+        if (path == null) return false;
+        using (var h = CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
+            if (h.IsInvalid) return false;
+            byte[] qMode = new byte[] { ReportIdExtMode, 0, 0 };
+            byte[] qAsp = new byte[] { ReportIdPenAspect, 0, 0 };
+            if (!HidD_GetFeature(h, qMode, 3)) return false;
+            if (!HidD_GetFeature(h, qAsp, 3)) return false;
+            extMode = qMode[1];
+            activeFlags = qMode[2];
+            ratioQ12 = (ushort)(qAsp[1] | (qAsp[2] << 8));
+            return true;
+        }
+    }
+
+    static string ModeLabel(int mode) {
+        switch (mode) {
+            case 0: return "关闭";
+            case 1: return "触摸板";
+            case 2: return "数位板";
+            default: return "未知";
+        }
+    }
+
+    static string EmitModeLabel(int emit) {
+        switch (emit) {
+            case 0: return "内屏直显";
+            case 1: return "仅外接屏 · 触摸板";
+            case 2: return "已关闭/熄屏";
+            case 3: return "仅外接屏 · 数位板";
+            default: return "未知(" + emit + ")";
+        }
+    }
+
+    static Icon BuildTrayIcon(int mode) {
+        Color accent = mode == 2 ? Color.FromArgb(16, 185, 129)
+                     : mode == 1 ? Color.FromArgb(56, 189, 248)
+                                 : Color.FromArgb(148, 163, 184);
+        using (var bmp = new Bitmap(32, 32))
+        using (var g = Graphics.FromImage(bmp)) {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Color.Transparent);
+            using (var bg = new SolidBrush(Color.FromArgb(30, 41, 59)))
+            using (var border = new Pen(accent, 2.5f)) {
+                g.FillRectangle(bg, 3, 6, 26, 20);
+                g.DrawRectangle(border, 3, 6, 26, 20);
+            }
+            if (mode == 2) {
+                // Stylus diagonal stroke inside tablet frame
+                using (var pen = new Pen(accent, 2.8f)) {
+                    pen.StartCap = LineCap.Round;
+                    pen.EndCap = LineCap.Round;
+                    g.DrawLine(pen, 9, 21, 22, 10);
+                }
+                using (var dot = new SolidBrush(Color.White)) {
+                    g.FillEllipse(dot, 7, 19, 4, 4);
+                }
+            } else if (mode == 1) {
+                // Touchpad divider line + cursor dot
+                using (var pen = new Pen(accent, 2.0f)) {
+                    g.DrawLine(pen, 5, 21, 27, 21);
+                    g.DrawLine(pen, 16, 21, 16, 25);
+                }
+                using (var dot = new SolidBrush(accent)) {
+                    g.FillEllipse(dot, 13, 11, 6, 6);
+                }
+            } else {
+                // Off cross
+                using (var pen = new Pen(accent, 2.4f)) {
+                    g.DrawLine(pen, 11, 11, 21, 21);
+                    g.DrawLine(pen, 21, 11, 11, 21);
+                }
+            }
+            IntPtr hIcon = bmp.GetHicon();
+            try {
+                return (Icon)Icon.FromHandle(hIcon).Clone();
+            } finally {
+                DestroyIcon(hIcon);
+            }
+        }
+    }
+
+    readonly NotifyIcon tray;
+    readonly ContextMenuStrip menu;
+    readonly ToolStripMenuItem statusItem;
+    readonly ToolStripMenuItem areaItem;
+    readonly ToolStripMenuItem itemOff, itemTouchpad, itemPen;
+    readonly System.Windows.Forms.Timer syncTimer;
+    int currentMode;
+    Icon currentIcon;
+
+    ShengSurfaceMode() {
+        CreateHandle(new CreateParams { Caption = "ShengSurfaceModeWindow" });
+        currentMode = LoadSavedMode();
+
+        menu = new ContextMenuStrip();
+        var title = new ToolStripMenuItem("仅外接显示器 · 平板表面模式") { Enabled = false };
+        title.Font = new Font(title.Font, FontStyle.Bold);
+        statusItem = new ToolStripMenuItem("正在检测驱动...") { Enabled = false };
+        areaItem = new ToolStripMenuItem("有效区: --") { Enabled = false };
+
+        itemOff = new ToolStripMenuItem("关闭（无触控 / 无笔响应）", null, (s, e) => SelectMode(0));
+        itemTouchpad = new ToolStripMenuItem("触摸板（12.4\" 1:1 精密触控板）", null, (s, e) => SelectMode(1));
+        itemPen = new ToolStripMenuItem("数位板（悬停 + 压感 + 防误触 + 等比对齐）", null, (s, e) => SelectMode(2));
+        var itemExit = new ToolStripMenuItem("退出", null, (s, e) => Application.Exit());
+
+        menu.Items.Add(title);
+        menu.Items.Add(statusItem);
+        menu.Items.Add(areaItem);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(itemOff);
+        menu.Items.Add(itemTouchpad);
+        menu.Items.Add(itemPen);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(itemExit);
+
+        currentIcon = BuildTrayIcon(currentMode);
+        tray = new NotifyIcon {
+            Icon = currentIcon,
+            Visible = true,
+            ContextMenuStrip = menu,
+            Text = "外接屏表面模式"
+        };
+        tray.MouseUp += (s, e) => {
+            if (e.Button == MouseButtons.Left) {
+                SyncWithDriver();
+                SetForegroundWindow(Handle);
+                menu.Show(Cursor.Position);
+            }
+        };
+
+        SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
+        syncTimer = new System.Windows.Forms.Timer { Interval = 3000 };
+        syncTimer.Tick += (s, e) => SyncWithDriver();
+        syncTimer.Start();
+
+        SyncWithDriver();
+    }
+
+    void OnDisplayChanged(object sender, EventArgs e) {
+        IntPtr hwnd = Handle;
+        if (hwnd != IntPtr.Zero) {
+            PostMessage(hwnd, WmSyncMsg, IntPtr.Zero, IntPtr.Zero);
+        }
+    }
+
+    void SelectMode(int mode) {
+        currentMode = mode;
+        SaveMode(mode);
+        SyncWithDriver();
+    }
+
+    void SyncWithDriver() {
+        currentMode = LoadSavedMode();
+        int w, h;
+        QueryPrimaryPixels(out w, out h);
+        ushort q12 = EncodeRatioQ12(w, h);
+        byte flags; ushort rbQ12;
+        bool ok = PushToDriver(currentMode, q12, out flags, out rbQ12);
+
+        itemOff.Checked = (currentMode == 0);
+        itemTouchpad.Checked = (currentMode == 1);
+        itemPen.Checked = (currentMode == 2);
+
+        Icon nextIcon = BuildTrayIcon(currentMode);
+        tray.Icon = nextIcon;
+        if (currentIcon != null) currentIcon.Dispose();
+        currentIcon = nextIcon;
+
+        double wMm, hMm;
+        ComputeActiveMm(q12, out wMm, out hMm);
+
+        if (ok) {
+            int activeEmit = flags & 0x0F;
+            bool dpSecond = (flags & 0x20) != 0;
+            statusItem.Text = "状态: " + EmitModeLabel(activeEmit);
+            if (dpSecond) {
+                areaItem.Text = string.Format(CultureInfo.InvariantCulture,
+                    "外接屏 {0}x{1} · 数位板有效区 {2:F1}x{3:F1}mm", w, h, wMm, hMm);
+            } else {
+                areaItem.Text = string.Format(CultureInfo.InvariantCulture,
+                    "当前屏幕 {0}x{1} (仅外接屏时按「{2}」生效)", w, h, ModeLabel(currentMode));
+            }
+            string tip = string.Format("外接屏模式: {0} ({1})", ModeLabel(currentMode), EmitModeLabel(activeEmit));
+            tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
+        } else {
+            statusItem.Text = "状态: 等待 NovatekTouch 驱动...";
+            areaItem.Text = "未检测到 NVTK3653 COL06 接口";
+            tray.Text = "外接屏模式: 等待驱动";
+        }
+    }
+
+    protected override void WndProc(ref Message m) {
+        if (m.Msg == (int)WmSyncMsg) {
+            SyncWithDriver();
+            return;
+        }
+        base.WndProc(ref m);
+    }
+
+    void Cleanup() {
+        SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
+        syncTimer.Stop();
+        syncTimer.Dispose();
+        tray.Visible = false;
+        tray.Dispose();
+        if (currentIcon != null) currentIcon.Dispose();
+        DestroyHandle();
+    }
+
+    static int ParseModeArg(string s) {
+        string v = s.Trim().ToLowerInvariant();
+        if (v == "0" || v == "off" || v == "none" || v == "close") return 0;
+        if (v == "1" || v == "touchpad" || v == "ptp" || v == "pad") return 1;
+        if (v == "2" || v == "pen" || v == "tablet" || v == "pentablet" || v == "stylus") return 2;
+        return -1;
+    }
+
+    [STAThread]
+    static int Main(string[] args) {
+        if (args.Length >= 1 && args[0].Equals("--status", StringComparison.OrdinalIgnoreCase)) {
+            int saved = LoadSavedMode();
+            int drvMode; byte flags; ushort q12;
+            int w, h;
+            QueryPrimaryPixels(out w, out h);
+            if (!ReadFromDriver(out drvMode, out flags, out q12)) {
+                Console.Error.WriteLine("NovatekTouch COL06 unavailable (or older driver without 0x0D/0x0E).");
+                return 1;
+            }
+            double wMm, hMm;
+            ComputeActiveMm(q12, out wMm, out hMm);
+            Console.WriteLine("savedMode={0} ({1}) driverExtMode={2} ({3}) activeEmit={4} ({5}) panelOn={6} dpSecondOnly={7} display={8}x{9} aspectQ12={10} activeMm={11:F1}x{12:F1}",
+                saved, ModeLabel(saved), drvMode, ModeLabel(drvMode),
+                flags & 0x0F, EmitModeLabel(flags & 0x0F),
+                (flags & 0x10) != 0 ? 1 : 0, (flags & 0x20) != 0 ? 1 : 0,
+                w, h, q12, wMm, hMm);
+            return 0;
+        }
+        if (args.Length == 2 && args[0].Equals("--mode", StringComparison.OrdinalIgnoreCase)) {
+            int m = ParseModeArg(args[1]);
+            if (m < 0) {
+                Console.Error.WriteLine("Usage: ShengSurfaceMode.exe --mode off|touchpad|pen");
+                return 2;
+            }
+            SaveMode(m);
+            int w, h;
+            QueryPrimaryPixels(out w, out h);
+            ushort q12 = EncodeRatioQ12(w, h);
+            byte flags; ushort rb;
+            bool ok = PushToDriver(m, q12, out flags, out rb);
+            PostMessage(new IntPtr(0xFFFF), WmSyncMsg, IntPtr.Zero, IntPtr.Zero); // HWND_BROADCAST
+            if (!ok) {
+                Console.Error.WriteLine("Saved mode={0} ({1}), but NovatekTouch COL06 did not accept feature 0x0D/0x0E.", m, ModeLabel(m));
+                return 3;
+            }
+            Console.WriteLine("Mode set: {0} ({1}), display={2}x{3}, aspectQ12={4}, activeEmit={5} ({6})",
+                m, ModeLabel(m), w, h, rb, flags & 0x0F, EmitModeLabel(flags & 0x0F));
+            return 0;
+        }
+
+        bool created;
+        using (var mutex = new Mutex(true, MutexName, out created)) {
+            if (!created) {
+                PostMessage(new IntPtr(0xFFFF), WmSyncMsg, IntPtr.Zero, IntPtr.Zero);
+                return 0;
+            }
+            Application.EnableVisualStyles();
+            var app = new ShengSurfaceMode();
+            try {
+                Application.Run();
+            } finally {
+                app.Cleanup();
+            }
+        }
+        return 0;
+    }
+}

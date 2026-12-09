@@ -22,6 +22,7 @@
 #include "NvtProtocol.h"
 #include "NvtTouchCore.h"
 #include "M80pHover.h"
+#include "PenAspect.h"
 
 #ifndef NVT_VERBOSE_LOG
 #define NVT_VERBOSE_LOG 0
@@ -45,15 +46,21 @@
 #define NVT_REPORT_ID_PEN       0x0AU
 #define NVT_REPORT_ID_PRESSURE  0x0BU
 #define NVT_REPORT_ID_BARREL    0x0CU
+#define NVT_REPORT_ID_EXT_MODE  0x0DU
+#define NVT_REPORT_ID_PEN_ASPECT 0x0EU
 #define IO_KEYBOARD_INCREMENT   6
 #define NVT_MAX_REPORT_CONTACTS 10U
 #define NVT_PTP_MAX_CONTACTS    5U
 #define NVT_PTP_INPUT_MODE_MOUSE 0x00U
 #define NVT_PTP_INPUT_MODE_PTP  0x03U
 #define NVT_PANEL_STATE_MAGIC   0x50U
+#define NVT_EXT_MODE_OFF        0L
+#define NVT_EXT_MODE_TOUCHPAD   1L
+#define NVT_EXT_MODE_PEN_TABLET 2L
 #define NVT_EMIT_TOUCHSCREEN    0L
 #define NVT_EMIT_PTP_TOUCHPAD   1L
 #define NVT_EMIT_SUPPRESSED     2L
+#define NVT_EMIT_PEN_TABLET     3L
 #define SM8550_GSIV_QUP1_SE4    389U /* 0x185 = GIC_SPI 357 + 32 (spi4@0xa90000) */
 
 #pragma pack(push, 1)
@@ -288,11 +295,14 @@ static const uint8_t g_NvtHidReportDesc[] = {
     0x09,0x31, 0x26,0x5F,0x4F, 0x46,0xDD,0x06, 0x81,2,
     0x05,0x0D, 0x09,0x30, 0x55,0, 0x65,0, 0x26,0xFF,0x1F, 0x46,0xFF,0x1F, 0x81,2,
     0xC0,0xC0,
-    /* Collection 6: private pressure and barrel input from the BLE bridges.
-     * Explicit Logical/Physical Max 0x7FFF covers the 0x2000 zero-pressure sentinel. */
+    /* Collection 6: private pressure, barrel, and Second-screen-only surface mode controls.
+     * Keep every feature report at exactly 3 bytes (16-bit payload, Logical/Physical Max 0x7FFF)
+     * so FeatureReportByteLength remains 3 and existing BLE bridges remain ABI-compatible. */
     0x06,0,0xFF, 0x09,1, 0xA1,1, 0x15,0, 0x26,0xFF,0x7F, 0x35,0, 0x46,0xFF,0x7F,
     0x85,NVT_REPORT_ID_PRESSURE, 0x09,2, 0x75,16, 0x95,1, 0xB1,2,
-    0x85,NVT_REPORT_ID_BARREL, 0x09,3, 0x75,16, 0x95,1, 0xB1,2, 0xC0
+    0x85,NVT_REPORT_ID_BARREL, 0x09,3, 0x75,16, 0x95,1, 0xB1,2,
+    0x85,NVT_REPORT_ID_EXT_MODE, 0x09,4, 0x75,16, 0x95,1, 0xB1,2,
+    0x85,NVT_REPORT_ID_PEN_ASPECT, 0x09,5, 0x75,16, 0x95,1, 0xB1,2, 0xC0
 };
 
 static const HID_DESCRIPTOR g_NvtHidDesc = {
@@ -349,6 +359,10 @@ typedef struct _NVT_DEV_EXT {
     NVT_HID_CONTACT prev_contacts[NVT_MAX_REPORT_CONTACTS];
     PCALLBACK_OBJECT panel_cb_obj;
     PVOID          panel_cb_reg;
+    volatile LONG  panel_on;
+    volatile LONG  dp_second_only;
+    volatile LONG  ext_surface_mode;
+    volatile uint16_t pen_aspect_q12;
     volatile LONG  desired_emit_mode;
     LONG           active_emit_mode;
     volatile uint8_t ptp_input_mode;
@@ -610,12 +624,35 @@ static void nvt_append_hex32(char *dst, size_t *pos, size_t cap, uint32_t v) {
 static VOID NvtReleaseAllContacts(NVT_DEV_EXT *ext);
 
 static VOID NvtLogModeTransition(LONG mode) {
-    ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log",
-                 mode == NVT_EMIT_PTP_TOUCHPAD
-                     ? "PanelState: mode -> Precision Touchpad + absolute pen (Second-screen-only)\r\n"
-                     : (mode == NVT_EMIT_TOUCHSCREEN
-                            ? "PanelState: mode -> Touchscreen\r\n"
-                            : "PanelState: mode -> Suppressed (display off)\r\n"));
+    const char *msg = "PanelState: mode -> Suppressed (display off)\r\n";
+    if (mode == NVT_EMIT_TOUCHSCREEN)
+        msg = "PanelState: mode -> Touchscreen\r\n";
+    else if (mode == NVT_EMIT_PTP_TOUCHPAD)
+        msg = "PanelState: mode -> Precision Touchpad (Second-screen-only)\r\n";
+    else if (mode == NVT_EMIT_PEN_TABLET)
+        msg = "PanelState: mode -> Pen Tablet (Second-screen-only, aspect-matched, palm-suppressed)\r\n";
+    ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", msg);
+}
+
+static VOID NvtRecomputeEmitMode(NVT_DEV_EXT *ext) {
+    LONG panel_on = __atomic_load_n(&ext->panel_on, __ATOMIC_ACQUIRE);
+    LONG dp_second = __atomic_load_n(&ext->dp_second_only, __ATOMIC_ACQUIRE);
+    LONG mode = NVT_EMIT_SUPPRESSED;
+    if (panel_on != 0) {
+        mode = NVT_EMIT_TOUCHSCREEN;
+    } else if (dp_second != 0) {
+        LONG ext_mode = __atomic_load_n(&ext->ext_surface_mode, __ATOMIC_ACQUIRE);
+        if (ext_mode == NVT_EXT_MODE_OFF) mode = NVT_EMIT_SUPPRESSED;
+        else if (ext_mode == NVT_EXT_MODE_PEN_TABLET) mode = NVT_EMIT_PEN_TABLET;
+        else mode = NVT_EMIT_PTP_TOUCHPAD;
+    }
+    LONG prev = __atomic_exchange_n(&ext->desired_emit_mode, mode, __ATOMIC_ACQ_REL);
+    if (prev != mode) {
+        __atomic_store_n(&ext->release_pending, 1, __ATOMIC_RELEASE);
+        if (__atomic_load_n(&ext->stopping, __ATOMIC_ACQUIRE) == 0) {
+            KeInsertQueueDpc(&ext->irq_dpc, NULL, NULL);
+        }
+    }
 }
 
 static VOID NvtSyncEmitMode(NVT_DEV_EXT *ext) {
@@ -771,8 +808,9 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
     unsigned dtype = ext->frame_buf[NVT_THP_HEADER_LEN + 0x38U];
     NvtSyncEmitMode(ext);
     if (dtype == 0x1DU) {
-        /* Pen coordinates stay absolute even when fingers drive the touchpad. */
-        if (ext->active_emit_mode == NVT_EMIT_SUPPRESSED) return;
+        /* Pen input is active on the internal display and in Second-screen-only Pen Tablet mode. */
+        if (ext->active_emit_mode != NVT_EMIT_TOUCHSCREEN &&
+            ext->active_emit_mode != NVT_EMIT_PEN_TABLET) return;
         uint16_t x = ext->pen_x, y = ext->pen_y;
         int signal[2] = {0};
         LARGE_INTEGER freq;
@@ -780,6 +818,10 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
         uint64_t now = (uint64_t)KeQueryPerformanceCounter(&freq).QuadPart;
         int active = m80_track_pen(&ext->pen_axes, ext->frame_buf, frame_len, ext->pen_in_range,
                                    deadline, now, (uint64_t)freq.QuadPart, &x, &y, signal);
+        if (active && ext->active_emit_mode == NVT_EMIT_PEN_TABLET) {
+            uint16_t ratio_q12 = __atomic_load_n(&ext->pen_aspect_q12, __ATOMIC_ACQUIRE);
+            nvt_pen_map_aspect(&x, &y, ratio_q12);
+        }
         if (!ext->pen_frame_seen) {
             ext->pen_frame_seen = 1;
             ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "M80p: first stylus frame\r\n");
@@ -821,6 +863,10 @@ static VOID NvtReadFrame(NVT_DEV_EXT *ext) {
     if (ext->pen_in_range && ++ext->finger_frames_after_pen >= 4) {
         ext->pen_axes.valid = 0;
         NvtReportHover(ext, 0, ext->pen_x, ext->pen_y);
+    }
+    if (ext->active_emit_mode == NVT_EMIT_SUPPRESSED ||
+        ext->active_emit_mode == NVT_EMIT_PEN_TABLET) {
+        return;
     }
     nvt_frame_matrix(ext->frame_buf, ext->matrix_buf);
 
@@ -1262,8 +1308,9 @@ static VOID NvtUpdatePenScan(NVT_DEV_EXT *ext) {
         if (__atomic_compare_exchange_n(&ext->pen_report_deadline, &deadline, 0,
                                         0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) deadline = 0;
     }
+    LONG dm = __atomic_load_n(&ext->desired_emit_mode, __ATOMIC_ACQUIRE);
     int wanted = now < deadline &&
-        __atomic_load_n(&ext->desired_emit_mode, __ATOMIC_ACQUIRE) != NVT_EMIT_SUPPRESSED;
+        (dm == NVT_EMIT_TOUCHSCREEN || dm == NVT_EMIT_PEN_TABLET);
     if (ext->chip.pen_scan == (wanted ? NVT_PEN_ON : NVT_PEN_OFF) ||
         now < ext->pen_scan_retry_after) return;
     if (nvt_sync_pen_scan(&ext->chip, wanted)) {
@@ -1500,6 +1547,17 @@ static NTSTATUS NvtInternalIoctl(PDEVICE_OBJECT Dev, PIRP Irp) {
             uint64_t deadline = packet->reportBuffer[1] ? now + (uint64_t)hz.QuadPart / 2U : 0;
             __atomic_store_n(&ext->barrel_deadline, deadline, __ATOMIC_RELEASE);
             st = STATUS_SUCCESS; info = 3;
+        } else if (packet->reportId == NVT_REPORT_ID_EXT_MODE && packet->reportBuffer && packet->reportBufferLen == 3 &&
+                   packet->reportBuffer[1] <= NVT_EXT_MODE_PEN_TABLET) {
+            __atomic_store_n(&ext->ext_surface_mode, (LONG)packet->reportBuffer[1], __ATOMIC_RELEASE);
+            NvtRecomputeEmitMode(ext);
+            st = STATUS_SUCCESS; info = 3;
+        } else if (packet->reportId == NVT_REPORT_ID_PEN_ASPECT && packet->reportBuffer && packet->reportBufferLen == 3) {
+            uint16_t q12 = (uint16_t)(packet->reportBuffer[1] | ((unsigned)packet->reportBuffer[2] << 8));
+            if (q12 == 0U || (q12 >= NVT_PEN_RATIO_Q12_MIN && q12 <= NVT_PEN_RATIO_Q12_MAX)) {
+                __atomic_store_n(&ext->pen_aspect_q12, q12, __ATOMIC_RELEASE);
+                st = STATUS_SUCCESS; info = 3;
+            }
         }
     } else if (code == IOCTL_HID_GET_FEATURE && Irp->UserBuffer) {
         HID_XFER_PACKET *packet = (HID_XFER_PACKET *)Irp->UserBuffer;
@@ -1535,6 +1593,25 @@ static NTSTATUS NvtInternalIoctl(PDEVICE_OBJECT Dev, PIRP Irp) {
             for (size_t i = 0; i < sizeof(g_NvtThqaBlob); i++)
                 packet->reportBuffer[1U + i] = g_NvtThqaBlob[i];
             st = STATUS_SUCCESS; info = 1U + sizeof(g_NvtThqaBlob);
+        } else if (packet->reportId == NVT_REPORT_ID_EXT_MODE &&
+                   packet->reportBuffer && packet->reportBufferLen >= 3U) {
+            LONG ext_mode = __atomic_load_n(&ext->ext_surface_mode, __ATOMIC_ACQUIRE);
+            LONG panel_on = __atomic_load_n(&ext->panel_on, __ATOMIC_ACQUIRE);
+            LONG dp_second = __atomic_load_n(&ext->dp_second_only, __ATOMIC_ACQUIRE);
+            LONG active_mode = __atomic_load_n(&ext->desired_emit_mode, __ATOMIC_ACQUIRE);
+            packet->reportBuffer[0] = NVT_REPORT_ID_EXT_MODE;
+            packet->reportBuffer[1] = (uint8_t)ext_mode;
+            packet->reportBuffer[2] = (uint8_t)((active_mode & 0x0FU) |
+                                                ((panel_on ? 1U : 0U) << 4) |
+                                                ((dp_second ? 1U : 0U) << 5));
+            st = STATUS_SUCCESS; info = 3U;
+        } else if (packet->reportId == NVT_REPORT_ID_PEN_ASPECT &&
+                   packet->reportBuffer && packet->reportBufferLen >= 3U) {
+            uint16_t q12 = __atomic_load_n(&ext->pen_aspect_q12, __ATOMIC_ACQUIRE);
+            packet->reportBuffer[0] = NVT_REPORT_ID_PEN_ASPECT;
+            packet->reportBuffer[1] = (uint8_t)(q12 & 0xFFU);
+            packet->reportBuffer[2] = (uint8_t)(q12 >> 8);
+            st = STATUS_SUCCESS; info = 3U;
         }
     } else if (code == IOCTL_HID_READ_REPORT) {
         return hid_queue_read(&ext->read, Irp);
@@ -1551,16 +1628,9 @@ static VOID NTAPI NvtPanelStateCallback(PVOID Context, PVOID Arg1, PVOID Arg2) {
     ULONG packed = (ULONG)(ULONG_PTR)Arg1;
     (void)Arg2;
     if (!ext || ((packed >> 24) & 0xFFU) != NVT_PANEL_STATE_MAGIC) return;
-    BOOLEAN panel_on = (packed & 1U) != 0U;
-    BOOLEAN dp_on    = (packed & 2U) != 0U;
-    LONG mode = panel_on ? NVT_EMIT_TOUCHSCREEN : (dp_on ? NVT_EMIT_PTP_TOUCHPAD : NVT_EMIT_SUPPRESSED);
-    LONG prev = __atomic_exchange_n(&ext->desired_emit_mode, mode, __ATOMIC_ACQ_REL);
-    if (prev != mode) {
-        __atomic_store_n(&ext->release_pending, 1, __ATOMIC_RELEASE);
-        if (__atomic_load_n(&ext->stopping, __ATOMIC_ACQUIRE) == 0) {
-            KeInsertQueueDpc(&ext->irq_dpc, NULL, NULL);
-        }
-    }
+    __atomic_store_n(&ext->panel_on, (packed & 1U) ? 1L : 0L, __ATOMIC_RELEASE);
+    __atomic_store_n(&ext->dp_second_only, (packed & 2U) ? 1L : 0L, __ATOMIC_RELEASE);
+    NvtRecomputeEmitMode(ext);
 }
 
 typedef struct __attribute__((packed)) _NVT_CM_PARTIAL_DESC {
@@ -1738,6 +1808,10 @@ static NTSTATUS NvtStart(PDEVICE_OBJECT Dev, PDEVICE_OBJECT Pdo, NVT_DEV_EXT *ex
         }
         __atomic_store_n(&ext->ptp_input_mode, NVT_PTP_INPUT_MODE_PTP, __ATOMIC_RELEASE);
         __atomic_store_n(&ext->ptp_selective, 0x03U, __ATOMIC_RELEASE);
+        __atomic_store_n(&ext->panel_on, 1L, __ATOMIC_RELEASE);
+        __atomic_store_n(&ext->dp_second_only, 0L, __ATOMIC_RELEASE);
+        __atomic_store_n(&ext->ext_surface_mode, NVT_EXT_MODE_TOUCHPAD, __ATOMIC_RELEASE);
+        __atomic_store_n(&ext->pen_aspect_q12, 0U, __ATOMIC_RELEASE);
         __atomic_store_n(&ext->desired_emit_mode, NVT_EMIT_TOUCHSCREEN, __ATOMIC_RELEASE);
         ext->active_emit_mode = NVT_EMIT_TOUCHSCREEN;
         {
