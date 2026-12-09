@@ -183,3 +183,98 @@ static int m80_track_pen(struct m80_axis_history *h, const uint8_t *frame,
     unsigned axes = m80_axes(frame, len, in_range, x, y, signal);
     return m80_merge_axes(h, axes, x, y, now, hz * 24 / 1000);
 }
+
+struct m80_hover_filter {
+    int32_t fx, fy;   /* Q4 fixed-point smoothed hover coordinate */
+    int     valid;
+};
+
+/* Velocity-adaptive integer low-pass filter for mid-air hover (pressure == 0).
+ * Suppresses capacitive hover jitter when aiming while keeping fast hover moves
+ * snappy and leaving tip-down writing (pressure > 0) 100% raw and untouched. */
+static inline void m80_smooth_hover(struct m80_hover_filter *f, int active,
+                                    uint16_t pressure, uint16_t *x, uint16_t *y) {
+    if (!f || !x || !y) return;
+    if (!active) {
+        f->valid = 0;
+        return;
+    }
+    int32_t tx = (int32_t)(*x) << 4;
+    int32_t ty = (int32_t)(*y) << 4;
+    if (pressure > 0U || !f->valid) {
+        f->fx = tx;
+        f->fy = ty;
+        f->valid = 1;
+        return;
+    }
+    int32_t ex = tx - f->fx;
+    int32_t ey = ty - f->fy;
+    int32_t ax = ex < 0 ? -ex : ex;
+    int32_t ay = ey < 0 ? -ey : ey;
+    int32_t dist = (ax + ay) >> 4;
+    if (dist <= 24) {
+        /* Sub-0.21mm hover noise deadzone: keep cursor rock-steady */
+    } else if (dist <= 80) {
+        f->fx += ex / 10;
+        f->fy += ey / 10;
+    } else if (dist <= 220) {
+        f->fx += ex / 4;
+        f->fy += ey / 4;
+    } else if (dist <= 520) {
+        f->fx += ex / 2;
+        f->fy += ey / 2;
+    } else {
+        f->fx += (ex * 3) / 4;
+        f->fy += (ey * 3) / 4;
+    }
+    int32_t ox = (f->fx + 8) >> 4;
+    int32_t oy = (f->fy + 8) >> 4;
+    if (ox < 0) ox = 0; else if (ox > 30479) ox = 30479;
+    if (oy < 0) oy = 0; else if (oy > 20319) oy = 20319;
+    *x = (uint16_t)ox;
+    *y = (uint16_t)oy;
+}
+
+#define M80_PEN_MOD_NONE   0U
+#define M80_PEN_MOD_BARREL 1U
+#define M80_PEN_MOD_ERASER 2U
+
+#define M80_FLAG_TIP       0x01U
+#define M80_FLAG_IN_RANGE  0x02U
+#define M80_FLAG_BARREL    0x04U
+#define M80_FLAG_INVERT    0x08U
+#define M80_FLAG_ERASER    0x10U
+
+/* Compose WHLK-compliant HID pen flags (Tip, InRange, Barrel, Invert, Eraser).
+ * Windows win32k requires an intervening out-of-range (InRange=0) frame when
+ * Invert transitions 0 <-> 1 while in range; emitting a single break frame
+ * guarantees clean Stylus <-> Eraser switching in OneNote, Whiteboard, etc. */
+static inline uint8_t m80_pen_compose_flags(int active, uint16_t *pressure,
+                                            unsigned mod, int *pen_in_range,
+                                            int *pen_inverted) {
+    if (!active) {
+        *pen_in_range = 0;
+        *pen_inverted = 0;
+        *pressure = 0U;
+        return 0U;
+    }
+    int want_invert = (mod == M80_PEN_MOD_ERASER) ? 1 : 0;
+    if (*pen_in_range && want_invert != *pen_inverted) {
+        *pen_in_range = 0;
+        *pen_inverted = want_invert;
+        *pressure = 0U;
+        return 0U;
+    }
+    *pen_in_range = 1;
+    *pen_inverted = want_invert;
+    if (want_invert) {
+        return (*pressure > 0U)
+            ? (uint8_t)(M80_FLAG_IN_RANGE | M80_FLAG_INVERT | M80_FLAG_ERASER)
+            : (uint8_t)(M80_FLAG_IN_RANGE | M80_FLAG_INVERT);
+    }
+    uint8_t flags = (*pressure > 0U)
+        ? (uint8_t)(M80_FLAG_TIP | M80_FLAG_IN_RANGE)
+        : (uint8_t)M80_FLAG_IN_RANGE;
+    if (mod == M80_PEN_MOD_BARREL) flags |= M80_FLAG_BARREL;
+    return flags;
+}

@@ -17,6 +17,12 @@ using Microsoft.Win32.SafeHandles;
 class ShengSurfaceMode : NativeWindow {
     const string RegPath = @"Software\Sheng\SurfaceMode";
     const string RegValue = "ExtMode";
+    const string RegPenMiddle = "PenMiddleButton";
+    const string RegPenLower = "PenLowerButton";
+    const int PenActionDisabled = 0;
+    const int PenActionBarrel = 1;
+    const int PenActionEraser = 2;
+    const int PenActionShortcut = 3;
     const string MutexName = @"Local\Sheng.M80p.SurfaceMode";
     const byte ReportIdExtMode = 0x0D;
     const byte ReportIdPenAspect = 0x0E;
@@ -119,6 +125,45 @@ class ShengSurfaceMode : NativeWindow {
                 if (k != null) k.SetValue(RegValue, mode, RegistryValueKind.DWord);
             }
         } catch {}
+    }
+
+    static int LoadPenButtonAction(string valueName, int fallback) {
+        try {
+            using (var k = Registry.CurrentUser.OpenSubKey(RegPath)) {
+                if (k != null) {
+                    object v = k.GetValue(valueName);
+                    if (v is int && (int)v >= PenActionDisabled && (int)v <= PenActionShortcut) return (int)v;
+                }
+            }
+        } catch {}
+        return fallback;
+    }
+
+    static void SavePenButtonAction(string valueName, int action) {
+        try {
+            using (var k = Registry.CurrentUser.CreateSubKey(RegPath)) {
+                if (k != null) k.SetValue(valueName, action, RegistryValueKind.DWord);
+            }
+        } catch {}
+    }
+
+    static string PenActionLabel(int action) {
+        switch (action) {
+            case PenActionDisabled: return "禁用";
+            case PenActionBarrel: return "右键 / 圈选";
+            case PenActionEraser: return "橡皮擦";
+            case PenActionShortcut: return "Windows 笔快捷方式";
+            default: return "未知";
+        }
+    }
+
+    static int ParsePenActionArg(string s) {
+        string v = s.Trim().ToLowerInvariant();
+        if (v == "0" || v == "off" || v == "none" || v == "disable" || v == "disabled") return PenActionDisabled;
+        if (v == "1" || v == "barrel" || v == "right" || v == "lasso") return PenActionBarrel;
+        if (v == "2" || v == "eraser" || v == "erase") return PenActionEraser;
+        if (v == "3" || v == "shortcut" || v == "note" || v == "quicknote") return PenActionShortcut;
+        return -1;
     }
 
     static void QueryPrimaryPixels(out int width, out int height) {
@@ -265,9 +310,30 @@ class ShengSurfaceMode : NativeWindow {
     readonly ToolStripMenuItem statusItem;
     readonly ToolStripMenuItem areaItem;
     readonly ToolStripMenuItem itemOff, itemTouchpad, itemPen;
+    readonly ToolStripMenuItem menuPenMiddle, menuPenLower;
+    readonly ToolStripMenuItem[] midItems = new ToolStripMenuItem[4];
+    readonly ToolStripMenuItem[] lowItems = new ToolStripMenuItem[4];
     readonly System.Windows.Forms.Timer syncTimer;
     int currentMode;
     Icon currentIcon;
+
+    static ToolStripMenuItem BuildPenButtonSubmenu(string prefix, ToolStripMenuItem[] slots, Action<int> onPick) {
+        var root = new ToolStripMenuItem(prefix);
+        string[] labels = new string[] {
+            "禁用",
+            "右键 / 套索圈选",
+            "橡皮擦（按住擦除）",
+            "Windows 笔快捷方式（可在系统设置中自定义）"
+        };
+        int[] order = new int[] { PenActionBarrel, PenActionEraser, PenActionShortcut, PenActionDisabled };
+        foreach (int act in order) {
+            int captured = act;
+            var it = new ToolStripMenuItem(labels[act], null, (s, e) => onPick(captured));
+            slots[act] = it;
+            root.DropDownItems.Add(it);
+        }
+        return root;
+    }
 
     ShengSurfaceMode() {
         CreateHandle(new CreateParams { Caption = "ShengSurfaceModeWindow" });
@@ -279,9 +345,16 @@ class ShengSurfaceMode : NativeWindow {
         statusItem = new ToolStripMenuItem("正在检测驱动...") { Enabled = false };
         areaItem = new ToolStripMenuItem("有效区: --") { Enabled = false };
 
-        itemOff = new ToolStripMenuItem("关闭（无触控 / 无笔响应）", null, (s, e) => SelectMode(0));
-        itemTouchpad = new ToolStripMenuItem("触摸板（12.4\" 1:1 精密触控板）", null, (s, e) => SelectMode(1));
-        itemPen = new ToolStripMenuItem("数位板（悬停 + 压感 + 防误触 + 等比对齐）", null, (s, e) => SelectMode(2));
+        itemOff = new ToolStripMenuItem("关闭（禁用触控与手写笔）", null, (s, e) => SelectMode(0));
+        itemTouchpad = new ToolStripMenuItem("触摸板", null, (s, e) => SelectMode(1));
+        itemPen = new ToolStripMenuItem("数位板（手写笔 + 防误触 + 等比映射）", null, (s, e) => SelectMode(2));
+        var penTitle = new ToolStripMenuItem("手写笔侧键功能") { Enabled = false };
+        penTitle.Font = new Font(penTitle.Font, FontStyle.Bold);
+        menuPenMiddle = BuildPenButtonSubmenu("中键（上侧键）", midItems, a => SelectPenButton(RegPenMiddle, a));
+        menuPenLower = BuildPenButtonSubmenu("下键（近笔尖）", lowItems, a => SelectPenButton(RegPenLower, a));
+        var itemPenSettings = new ToolStripMenuItem("打开 Windows 笔设置...", null, (s, e) => {
+            try { System.Diagnostics.Process.Start("ms-settings:pen"); } catch {}
+        });
         var itemExit = new ToolStripMenuItem("退出", null, (s, e) => Application.Exit());
 
         menu.Items.Add(title);
@@ -291,6 +364,11 @@ class ShengSurfaceMode : NativeWindow {
         menu.Items.Add(itemOff);
         menu.Items.Add(itemTouchpad);
         menu.Items.Add(itemPen);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(penTitle);
+        menu.Items.Add(menuPenMiddle);
+        menu.Items.Add(menuPenLower);
+        menu.Items.Add(itemPenSettings);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(itemExit);
 
@@ -330,8 +408,25 @@ class ShengSurfaceMode : NativeWindow {
         SyncWithDriver();
     }
 
+    void SelectPenButton(string regName, int action) {
+        SavePenButtonAction(regName, action);
+        SyncPenButtonMenu();
+    }
+
+    void SyncPenButtonMenu() {
+        int mid = LoadPenButtonAction(RegPenMiddle, PenActionBarrel);
+        int low = LoadPenButtonAction(RegPenLower, PenActionShortcut);
+        menuPenMiddle.Text = "中键（上侧键）: " + PenActionLabel(mid);
+        menuPenLower.Text = "下键（近笔尖）: " + PenActionLabel(low);
+        for (int i = 0; i < 4; i++) {
+            if (midItems[i] != null) midItems[i].Checked = (mid == i);
+            if (lowItems[i] != null) lowItems[i].Checked = (low == i);
+        }
+    }
+
     void SyncWithDriver() {
         currentMode = LoadSavedMode();
+        SyncPenButtonMenu();
         int w, h;
         QueryPrimaryPixels(out w, out h);
         ushort q12 = EncodeRatioQ12(w, h);
@@ -409,11 +504,25 @@ class ShengSurfaceMode : NativeWindow {
             }
             double wMm, hMm;
             ComputeActiveMm(q12, out wMm, out hMm);
-            Console.WriteLine("savedMode={0} ({1}) driverExtMode={2} ({3}) activeEmit={4} ({5}) panelOn={6} dpSecondOnly={7} display={8}x{9} aspectQ12={10} activeMm={11:F1}x{12:F1}",
+            int mid = LoadPenButtonAction(RegPenMiddle, PenActionBarrel);
+            int low = LoadPenButtonAction(RegPenLower, PenActionShortcut);
+            Console.WriteLine("savedMode={0} ({1}) driverExtMode={2} ({3}) activeEmit={4} ({5}) panelOn={6} dpSecondOnly={7} display={8}x{9} aspectQ12={10} activeMm={11:F1}x{12:F1} penMiddle={13} ({14}) penLower={15} ({16})",
                 saved, ModeLabel(saved), drvMode, ModeLabel(drvMode),
                 flags & 0x0F, EmitModeLabel(flags & 0x0F),
                 (flags & 0x10) != 0 ? 1 : 0, (flags & 0x20) != 0 ? 1 : 0,
-                w, h, q12, wMm, hMm);
+                w, h, q12, wMm, hMm, mid, PenActionLabel(mid), low, PenActionLabel(low));
+            return 0;
+        }
+        if (args.Length == 2 && (args[0].Equals("--middle", StringComparison.OrdinalIgnoreCase) || args[0].Equals("--lower", StringComparison.OrdinalIgnoreCase))) {
+            int act = ParsePenActionArg(args[1]);
+            if (act < 0) {
+                Console.Error.WriteLine("Usage: ShengSurfaceMode.exe --middle|--lower barrel|eraser|shortcut|off");
+                return 2;
+            }
+            bool isMid = args[0].Equals("--middle", StringComparison.OrdinalIgnoreCase);
+            SavePenButtonAction(isMid ? RegPenMiddle : RegPenLower, act);
+            PostMessage(new IntPtr(0xFFFF), WmSyncMsg, IntPtr.Zero, IntPtr.Zero);
+            Console.WriteLine("{0} button set: {1} ({2})", isMid ? "Middle" : "Lower", act, PenActionLabel(act));
             return 0;
         }
         if (args.Length == 2 && args[0].Equals("--mode", StringComparison.OrdinalIgnoreCase)) {
