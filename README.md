@@ -11,7 +11,12 @@ The touchscreen supplies pen coordinates. A paired standard Focus Pen supplies p
 
 The firmware starts in finger scan mode. A fresh BLE pen sample (including a real zero-pressure sample) requests M80p scanning. A bridge clear or 250 ms without a sample requests finger scanning again, even if the panel never reported a pen in range.
 
-In **Second screen only** mode, the tablet surface works as a pen tablet: the pen still reports absolute coordinates, hover, pressure and barrel-button state to Windows Ink, while fingers use the Precision Touchpad. Windows handles mapping the pen coordinates to the display. Switching back to the internal panel restores finger touchscreen input. Both pen and finger input are suppressed when both displays are off.
+In **Second screen only** mode, the dark tablet surface supports three selectable modes via [`tools/surface-mode`](tools/surface-mode) (`Col06` feature `0x0D` + `0x0E`):
+- **Off (`0`)**: suppresses all touch, touchpad, and stylus input on the dark surface.
+- **Touchpad (`1`, default)**: 12.4" 1:1 true-physical-size Windows Precision Touchpad.
+- **Pen Tablet (`2`)**: full hover, 8192-level pressure, barrel/shortcut buttons, complete finger/palm rejection, and automatic aspect-ratio alignment (Q12 active-area crop) to match the external display with zero distortion.
+
+Install the tray switcher with `tools\Build-PenTools.ps1` and `tools\Install-PenTasks.ps1 -SurfaceMode` (Task Scheduler: `Sheng M80p Surface Mode`). Switching back to the internal panel automatically restores normal finger touchscreen and 1:1 internal pen input. Both pen and finger input are suppressed when both displays are off.
 
 Hover requires a pen report received within the last 250 ms, including zero-pressure samples. When upgrading from 2.3.x, rebuild the tools with `tools\Build-PenTools.ps1` and reinstall the enabled bridge tasks with `tools\Install-PenTasks.ps1 -Pressure -Buttons`. The old bridges target a different collection and report IDs.
 

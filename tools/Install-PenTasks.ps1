@@ -1,6 +1,6 @@
-param([switch]$Pressure, [switch]$Dock, [switch]$Buttons, [ValidatePattern('^[0-9A-Fa-f]{12}$')][string]$PenAddress)
+param([switch]$Pressure, [switch]$Dock, [switch]$Buttons, [switch]$SurfaceMode, [ValidatePattern('^[0-9A-Fa-f]{12}$')][string]$PenAddress)
 $ErrorActionPreference = 'Stop'
-if (!$Pressure -and !$Dock -and !$Buttons) { throw 'Specify -Pressure, -Dock and/or -Buttons' }
+if (!$Pressure -and !$Dock -and !$Buttons -and !$SurfaceMode) { throw 'Specify -Pressure, -Dock, -Buttons and/or -SurfaceMode' }
 $out = Join-Path (Split-Path $PSScriptRoot) 'out'
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
@@ -63,4 +63,17 @@ if ($Buttons) {
     if (!(Test-Path $target) -or $hash -ne (Get-FileHash $target).Hash) { Copy-Item $exe $target -Force }
     Copy-Item "$PSScriptRoot\pen-buttons\Start-PenButtons.ps1" $dir -Force
     Install-Task $name "$dir\Start-PenButtons.ps1" ''
+}
+if ($SurfaceMode) {
+    $dir = Join-Path $env:LOCALAPPDATA 'Sheng\M80pSurfaceMode'
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $name = 'Sheng M80p Surface Mode'
+    $exe = "$out\ShengSurfaceMode.exe"
+    $hash = (Get-FileHash $exe).Hash
+    $target = "$dir\ShengSurfaceMode.exe"
+    if ((Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue).State -eq 'Running') { Stop-ScheduledTask -TaskName $name }
+    Get-Process ShengSurfaceMode -ErrorAction SilentlyContinue | Where-Object Path -eq $target | Stop-Process -Force
+    if (!(Test-Path $target) -or $hash -ne (Get-FileHash $target).Hash) { Copy-Item $exe $target -Force }
+    Copy-Item "$PSScriptRoot\surface-mode\Start-SurfaceMode.ps1" $dir -Force
+    Install-Task $name "$dir\Start-SurfaceMode.ps1" ''
 }
