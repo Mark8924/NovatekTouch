@@ -70,6 +70,18 @@ class ShengSurfaceMode : NativeWindow {
     static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll", SetLastError = true)]
     static extern bool DestroyIcon(IntPtr hIcon);
+    [DllImport("user32.dll")]
+    static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
+    [DllImport("user32.dll")]
+    static extern bool SetProcessDPIAware();
+
+    static void EnablePerMonitorDpiAwareness() {
+        try {
+            // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (HANDLE)-4
+            if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return;
+        } catch {}
+        try { SetProcessDPIAware(); } catch {}
+    }
 
     static string FindCol06Path() {
         Guid g = HidGuid;
@@ -216,39 +228,37 @@ class ShengSurfaceMode : NativeWindow {
         Color accent = mode == 2 ? Color.FromArgb(16, 185, 129)
                      : mode == 1 ? Color.FromArgb(56, 189, 248)
                                  : Color.FromArgb(148, 163, 184);
-        using (var bmp = new Bitmap(32, 32))
+        using (var bmp = new Bitmap(64, 64))
         using (var g = Graphics.FromImage(bmp)) {
             g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             g.Clear(Color.Transparent);
             using (var bg = new SolidBrush(Color.FromArgb(30, 41, 59)))
-            using (var border = new Pen(accent, 2.5f)) {
-                g.FillRectangle(bg, 3, 6, 26, 20);
-                g.DrawRectangle(border, 3, 6, 26, 20);
+            using (var border = new Pen(accent, 5.0f)) {
+                g.FillRectangle(bg, 6, 12, 52, 40);
+                g.DrawRectangle(border, 6, 12, 52, 40);
             }
             if (mode == 2) {
-                // Stylus diagonal stroke inside tablet frame
-                using (var pen = new Pen(accent, 2.8f)) {
+                using (var pen = new Pen(accent, 5.5f)) {
                     pen.StartCap = LineCap.Round;
                     pen.EndCap = LineCap.Round;
-                    g.DrawLine(pen, 9, 21, 22, 10);
+                    g.DrawLine(pen, 18, 42, 44, 20);
                 }
                 using (var dot = new SolidBrush(Color.White)) {
-                    g.FillEllipse(dot, 7, 19, 4, 4);
+                    g.FillEllipse(dot, 14, 38, 8, 8);
                 }
             } else if (mode == 1) {
-                // Touchpad divider line + cursor dot
-                using (var pen = new Pen(accent, 2.0f)) {
-                    g.DrawLine(pen, 5, 21, 27, 21);
-                    g.DrawLine(pen, 16, 21, 16, 25);
+                using (var pen = new Pen(accent, 4.0f)) {
+                    g.DrawLine(pen, 10, 42, 54, 42);
+                    g.DrawLine(pen, 32, 42, 32, 50);
                 }
                 using (var dot = new SolidBrush(accent)) {
-                    g.FillEllipse(dot, 13, 11, 6, 6);
+                    g.FillEllipse(dot, 26, 22, 12, 12);
                 }
             } else {
-                // Off cross
-                using (var pen = new Pen(accent, 2.4f)) {
-                    g.DrawLine(pen, 11, 11, 21, 21);
-                    g.DrawLine(pen, 21, 11, 11, 21);
+                using (var pen = new Pen(accent, 4.8f)) {
+                    g.DrawLine(pen, 22, 22, 42, 42);
+                    g.DrawLine(pen, 42, 22, 22, 42);
                 }
             }
             IntPtr hIcon = bmp.GetHicon();
@@ -444,7 +454,9 @@ class ShengSurfaceMode : NativeWindow {
                 PostMessage(new IntPtr(0xFFFF), WmSyncMsg, IntPtr.Zero, IntPtr.Zero);
                 return 0;
             }
+            EnablePerMonitorDpiAwareness();
             Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
             var app = new ShengSurfaceMode();
             try {
                 Application.Run();
