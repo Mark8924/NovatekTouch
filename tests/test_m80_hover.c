@@ -83,5 +83,45 @@ int main(void) {
     /* A single axis after reconnection cannot reuse the pre-disconnect Y. */
     noise[vertical] = noise[vertical + 1] = 0;
     if (m80_track_pen(&history, noise, sizeof noise, 0, 601, 351, 1000, &x, &y, signal)) return 23;
+
+    /* Velocity-adaptive hover filter: deadzone suppresses small mid-air jitter,
+     * large jumps track rapidly, tip-down (pressure > 0) stays 100% raw, and
+     * out-of-range resets cleanly. */
+    struct m80_hover_filter hf = {0};
+    x = 15000; y = 10000;
+    m80_smooth_hover(&hf, 1, 0, &x, &y);
+    if (x != 15000 || y != 10000 || !hf.valid) return 24;
+    x = 15012; y = 9992; /* |dx|+|dy|=20 <= 24 deadzone -> stay rock-steady */
+    m80_smooth_hover(&hf, 1, 0, &x, &y);
+    if (x != 15000 || y != 10000) return 25;
+    x = 16000; y = 10000; /* fast move -> rapid tracking (3/4 step = 15750) */
+    m80_smooth_hover(&hf, 1, 0, &x, &y);
+    if (x < 15700 || x > 15800) return 26;
+    x = 15810; y = 10025; /* tip down -> raw passthrough untouched */
+    m80_smooth_hover(&hf, 1, 500, &x, &y);
+    if (x != 15810 || y != 10025) return 27;
+    m80_smooth_hover(&hf, 0, 0, &x, &y); /* lift out of range -> reset */
+    if (hf.valid) return 28;
+
+    /* WHLK pen flags state machine: Barrel vs Invert/Eraser with 1-frame OOR pulse */
+    int in_range = 0, inverted = 0;
+    uint16_t pr = 0;
+    /* 1. Normal hover -> Tip down -> Barrel hold */
+    if (m80_pen_compose_flags(1, &pr, M80_PEN_MOD_NONE, &in_range, &inverted) != M80_FLAG_IN_RANGE) return 29;
+    pr = 500;
+    if (m80_pen_compose_flags(1, &pr, M80_PEN_MOD_BARREL, &in_range, &inverted) != (M80_FLAG_TIP | M80_FLAG_IN_RANGE | M80_FLAG_BARREL)) return 30;
+    /* 2. Switch to Eraser while in range -> must emit 1-frame OOR break (flags=0, pr=0) */
+    pr = 500;
+    if (m80_pen_compose_flags(1, &pr, M80_PEN_MOD_ERASER, &in_range, &inverted) != 0U || pr != 0U || in_range != 0 || inverted != 1) return 31;
+    /* 3. Next frame enters Inverted hover (InRange|Invert) */
+    pr = 0;
+    if (m80_pen_compose_flags(1, &pr, M80_PEN_MOD_ERASER, &in_range, &inverted) != (M80_FLAG_IN_RANGE | M80_FLAG_INVERT)) return 32;
+    /* 4. Eraser contact emits InRange|Invert|Eraser (and Tip MUST be 0) */
+    pr = 1200;
+    if (m80_pen_compose_flags(1, &pr, M80_PEN_MOD_ERASER, &in_range, &inverted) != (M80_FLAG_IN_RANGE | M80_FLAG_INVERT | M80_FLAG_ERASER)) return 33;
+    /* 5. Releasing Eraser while in range emits 1-frame OOR break back to normal pen */
+    pr = 0;
+    if (m80_pen_compose_flags(1, &pr, M80_PEN_MOD_NONE, &in_range, &inverted) != 0U || in_range != 0 || inverted != 0) return 34;
+    if (m80_pen_compose_flags(1, &pr, M80_PEN_MOD_NONE, &in_range, &inverted) != M80_FLAG_IN_RANGE) return 35;
     return 0;
 }
