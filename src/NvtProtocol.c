@@ -342,6 +342,13 @@ int nvt_set_doze_delay(struct nvt_chip *c, uint16_t value) {
     uint8_t b[2]={(uint8_t)value,(uint8_t)(value>>8)};
     return nvt_write(c,NVT_DOZE_DELAY_ADDR,b,sizeof b);
 }
+/* Stock NT36532E USB/AC charger noise-immunity mode (matches Linux nt36xxx.c
+ * nvt_power_supply_work): 0x53 enables charger noise filtering / frequency plan,
+ * 0x51 restores battery mode. Critical when docked on USB-C PD monitors! */
+int nvt_set_charger_mode(struct nvt_chip *c, int supplied) {
+    const uint8_t cmd[2] = { supplied ? 0x53U : 0x51U, 0x00U };
+    return nvt_write(c, c->map->event_buf + NVT_EVENT_HOST_CMD, cmd, sizeof(cmd));
+}
 /* M80p needs both the THP scan enable and a separate model selection. */
 static int nvt_enable_m80p(struct nvt_chip *c) {
     c->pen_stage = 1;

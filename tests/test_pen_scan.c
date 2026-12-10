@@ -4,7 +4,7 @@
 #include "../src/NvtProtocol.h"
 
 struct trace {
-    unsigned enable, select, disable;
+    unsigned enable, select, disable, chg_on, chg_off;
     int fail_select, fail_disable;
 };
 
@@ -20,6 +20,10 @@ static int transfer(void *ctx, const uint8_t *tx, uint8_t *rx, size_t len) {
         } else if (len == 3 && tx[1] == 0x7b && tx[2] == 1) {
             ++t->select;
             return t->fail_select;
+        } else if (len == 3 && tx[1] == 0x53 && tx[2] == 0) {
+            ++t->chg_on;
+        } else if (len == 3 && tx[1] == 0x51 && tx[2] == 0) {
+            ++t->chg_off;
         }
     }
     return 0;
@@ -51,6 +55,8 @@ int main(void) {
     unsigned enables = t.enable, selects = t.select;
     assert(nvt_start_scanning(&c, &info) == 0 && c.pen_scan == NVT_PEN_OFF);
     assert(t.enable == enables && t.select == selects);
+    assert(nvt_set_charger_mode(&c, 1) == 0 && t.chg_on == 1 && t.chg_off == 0);
+    assert(nvt_set_charger_mode(&c, 0) == 0 && t.chg_on == 1 && t.chg_off == 1);
     puts("Pen scan protocol tests passed.");
     return 0;
 }
