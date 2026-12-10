@@ -39,8 +39,15 @@ From the root of `NovatekTouch` in Windows PowerShell:
 .\out\ShengSurfaceMode.exe --backlight 40
 .\out\ShengSurfaceMode.exe --backlight off
 .\out\ShengSurfaceMode.exe --backlight toggle
+.\out\ShengSurfaceMode.exe --posture auto
+.\out\ShengSurfaceMode.exe --posture desktop
+.\out\ShengSurfaceMode.exe --posture tablet
+.\out\ShengSurfaceMode.exe --posture toggle
+.\out\ShengSurfaceMode.exe --fix-icons
 ```
 
-## Keyboard Backlight (Unified Tray Integration)
+## Unified Hardware Assistant Features
 
-When paired with `NanosicKeyboard` (`v2.6.7+`, exposing vendor HID collection `UsagePage=0xFF56 / Usage=0x01`, Feature Report `0x1F`), `ShengSurfaceMode` also includes a **键盘背光** submenu in the same bottom-right tray icon (`0% / 20% / 40% / 70% / 100%` plus `±10%` stepping), remembers your preferred level in `HKCU\Software\Sheng\SurfaceMode`, and automatically re-applies it on logon or whenever the magnetic keyboard is re-attached.
+In addition to Second-screen-only Touchpad / Pen Tablet mode and Focus Pen side buttons, `ShengSurfaceMode` (**小米平板 6S Pro 硬件助手**) integrates:
+- **Tablet / Desktop Posture Switch (`PNP0C60` + `NanosicKeyboard` `SlatePolicy`)**: Switch between **自动跟随磁吸键盘 (`auto`)**, **锁定桌面模式 (`desktop`)**, and **锁定平板模式 (`tablet`)** from the same tray menu, with automatic Windows 11 desktop icon spacing (`-1128`) repair.
+- **WN8030 Keyboard Backlight (`NanosicKeyboard` `v2.6.7+`)**: Controls vendor HID collection `UsagePage=0xFF56 / Usage=0x01` (Feature Report `0x1F`) with presets (`0% / 20% / 40% / 70% / 100%`) plus `±10%` stepping, remembering your preferred brightness across reboots and magnetic keyboard re-attachments.

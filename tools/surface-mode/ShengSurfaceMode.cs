@@ -22,6 +22,18 @@ class ShengSurfaceMode : NativeWindow {
     const string RegPenLower = "PenLowerButton";
     const string RegKbdBacklight = "KeyboardBacklight";
     const string RegKbdBacklightOn = "KeyboardBacklightOn";
+    const string RegSlatePolicy = "SlatePolicy";
+    const string DriverSlateRegPath = @"SYSTEM\CurrentControlSet\Services\NanosicKeyboard\Parameters";
+    const string PriorityControlRegPath = @"SYSTEM\CurrentControlSet\Control\PriorityControl";
+    const string LegacyTabletSwitchRegPath = @"Software\ShengTabletSwitch";
+    const int PolicyAuto = 0;
+    const int PolicyDesktop = 1;
+    const int PolicyTablet = 2;
+    const int SmConvertibleSlateMode = 0x2003;
+    const int SpiGetIconMetrics = 0x002D;
+    const int SpiSetIconMetrics = 0x002E;
+    const int LvmSetIconSpacing = 0x1035;
+    const int DefaultIconTwips = -1128;
     const int PenActionDisabled = 0;
     const int PenActionBarrel = 1;
     const int PenActionEraser = 2;
@@ -42,6 +54,7 @@ class ShengSurfaceMode : NativeWindow {
     const int PanelRatioQ12 = 6144; // (30480 * 4096) / 20320
 
     static readonly Guid HidGuid = new Guid("4d1e55b2-f16f-11cf-88cb-001111000030");
+    static readonly Guid LaptopSlateGuid = new Guid("317fc439-3f77-41c8-b09e-08ad63272aa3");
     static readonly uint WmSyncMsg = RegisterWindowMessage("ShengSurfaceModeSync");
 
     [StructLayout(LayoutKind.Sequential)]
@@ -92,6 +105,23 @@ class ShengSurfaceMode : NativeWindow {
         public ushort NumberFeatureDataIndices;
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct LOGFONTW {
+        public int lfHeight, lfWidth, lfEscapement, lfOrientation, lfWeight;
+        public byte lfItalic, lfUnderline, lfStrikeOut, lfCharSet, lfOutPrecision, lfClipPrecision, lfQuality, lfPitchAndFamily;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string lfFaceName;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct ICONMETRICSW {
+        public int cbSize;
+        public int iHorzSpacing;
+        public int iVertSpacing;
+        public int iTitleWrap;
+        public LOGFONTW lfFont;
+    }
+
     [DllImport("setupapi.dll", SetLastError = true)]
     static extern IntPtr SetupDiGetClassDevs(ref Guid classGuid, IntPtr enumerator, IntPtr hwndParent, uint flags);
     [DllImport("setupapi.dll", SetLastError = true)]
@@ -102,6 +132,26 @@ class ShengSurfaceMode : NativeWindow {
     static extern bool SetupDiDestroyDeviceInfoList(IntPtr devInfo);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr sec, uint open, uint flags, IntPtr tmpl);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool WriteFile(SafeFileHandle handle, byte[] buffer, uint bytesToWrite, out uint bytesWritten, IntPtr overlapped);
+    [DllImport("user32.dll")]
+    static extern int GetSystemMetrics(int nIndex);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool SystemParametersInfo(int uiAction, int uiParam, ref ICONMETRICSW pvParam, int fWinIni);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr FindWindowEx(IntPtr hwndParent, IntPtr hwndChildAfter, string lpszClass, string lpszWindow);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, UIntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
+    [DllImport("user32.dll")]
+    static extern bool InvalidateRect(IntPtr hWnd, IntPtr lpRect, bool bErase);
+    [DllImport("user32.dll")]
+    static extern uint GetDpiForSystem();
+    [DllImport("shell32.dll")]
+    static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
     [DllImport("hid.dll", SetLastError = true)]
     static extern bool HidD_SetFeature(SafeFileHandle handle, byte[] data, int size);
     [DllImport("hid.dll", SetLastError = true)]
@@ -290,6 +340,227 @@ class ShengSurfaceMode : NativeWindow {
     static string KbdBacklightLabel(int level) {
         if (level <= 0) return "关闭 (0%)";
         return level + "%";
+    }
+
+    // ---- Tablet / Desktop Posture (PNP0C60 + NanosicKeyboard SlatePolicy + Icon Spacing) ----
+    static int ReadConvertibleSlateMode() {
+        try {
+            using (var k = Registry.LocalMachine.OpenSubKey(PriorityControlRegPath)) {
+                if (k != null) {
+                    object v = k.GetValue("ConvertibleSlateMode");
+                    if (v is int && ((int)v == 0 || (int)v == 1)) return (int)v;
+                }
+            }
+        } catch {}
+        return GetSystemMetrics(SmConvertibleSlateMode) != 0 ? 1 : 0;
+    }
+
+    static void EnsureConvertibilityEnabled() {
+        try {
+            using (var k = Registry.LocalMachine.OpenSubKey(PriorityControlRegPath, true)) {
+                if (k != null) {
+                    object v = k.GetValue("ConvertibilityEnabled");
+                    if (!(v is int) || (int)v != 1) {
+                        k.SetValue("ConvertibilityEnabled", 1, RegistryValueKind.DWord);
+                    }
+                }
+            }
+        } catch {}
+    }
+
+    static int LoadSavedSlatePolicy() {
+        try {
+            using (var k = Registry.LocalMachine.OpenSubKey(DriverSlateRegPath)) {
+                if (k != null) {
+                    object v = k.GetValue(RegSlatePolicy);
+                    if (v is int && (int)v >= PolicyAuto && (int)v <= PolicyTablet) return (int)v;
+                }
+            }
+        } catch {}
+        try {
+            using (var k = Registry.CurrentUser.OpenSubKey(RegPath)) {
+                if (k != null) {
+                    object v = k.GetValue(RegSlatePolicy);
+                    if (v is int && (int)v >= PolicyAuto && (int)v <= PolicyTablet) return (int)v;
+                }
+            }
+        } catch {}
+        return PolicyAuto;
+    }
+
+    static bool SaveSlatePolicy(int policy) {
+        if (policy < PolicyAuto || policy > PolicyTablet) policy = PolicyAuto;
+        try {
+            using (var k = Registry.CurrentUser.CreateSubKey(RegPath)) {
+                if (k != null) k.SetValue(RegSlatePolicy, policy, RegistryValueKind.DWord);
+            }
+        } catch {}
+        try {
+            using (var k = Registry.CurrentUser.CreateSubKey(LegacyTabletSwitchRegPath)) {
+                if (k != null) k.SetValue("Policy", policy, RegistryValueKind.DWord);
+            }
+        } catch {}
+        try {
+            using (var k = Registry.LocalMachine.CreateSubKey(DriverSlateRegPath)) {
+                if (k != null) {
+                    k.SetValue(RegSlatePolicy, policy, RegistryValueKind.DWord);
+                    return true;
+                }
+            }
+        } catch {}
+        return false;
+    }
+
+    static string SlatePolicyLabel(int policy) {
+        switch (policy) {
+            case PolicyDesktop: return "锁定桌面模式";
+            case PolicyTablet: return "锁定平板模式";
+            default: return "自动跟随键盘";
+        }
+    }
+
+    static string SlatePolicyArgName(int policy) {
+        switch (policy) {
+            case PolicyDesktop: return "desktop";
+            case PolicyTablet: return "tablet";
+            default: return "auto";
+        }
+    }
+
+    static string PostureStateLabel(int slate) {
+        return slate == 0 ? "平板模式" : "桌面模式";
+    }
+
+    static bool SendPnp0c60Toggle() {
+        Guid g = LaptopSlateGuid;
+        IntPtr info = SetupDiGetClassDevs(ref g, IntPtr.Zero, IntPtr.Zero, 0x12);
+        if (info == IntPtr.Zero || info == new IntPtr(-1)) return false;
+        try {
+            var data = new SP_DEVICE_INTERFACE_DATA { cbSize = Marshal.SizeOf(typeof(SP_DEVICE_INTERFACE_DATA)) };
+            if (!SetupDiEnumDeviceInterfaces(info, IntPtr.Zero, ref g, 0, ref data)) return false;
+            uint req = 0;
+            SetupDiGetDeviceInterfaceDetail(info, ref data, IntPtr.Zero, 0, out req, IntPtr.Zero);
+            if (req < 8 || req > 4096) return false;
+            IntPtr buf = Marshal.AllocHGlobal((int)req);
+            try {
+                Marshal.WriteInt32(buf, IntPtr.Size == 8 ? 8 : 6);
+                if (!SetupDiGetDeviceInterfaceDetail(info, ref data, buf, req, out req, IntPtr.Zero)) return false;
+                string path = Marshal.PtrToStringUni(IntPtr.Add(buf, 4));
+                if (string.IsNullOrEmpty(path)) return false;
+                using (var h = CreateFile(path, 0x40000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
+                    if (h.IsInvalid) return false;
+                    uint written;
+                    return WriteFile(h, new byte[] { 0 }, 1, out written, IntPtr.Zero) && written == 1;
+                }
+            } finally {
+                Marshal.FreeHGlobal(buf);
+            }
+        } finally {
+            SetupDiDestroyDeviceInfoList(info);
+        }
+    }
+
+    static int GetTargetIconPx() {
+        uint dpi = 96;
+        try {
+            uint d = GetDpiForSystem();
+            if (d >= 96 && d <= 480) dpi = d;
+        } catch {}
+        return (int)((75L * dpi + 48L) / 96L);
+    }
+
+    static bool IsIconSpacingPolluted(out int targetPx) {
+        targetPx = GetTargetIconPx();
+        try {
+            using (var k = Registry.CurrentUser.OpenSubKey(@"Control Panel\Desktop\WindowMetrics")) {
+                if (k != null) {
+                    int rh, rv;
+                    if (int.TryParse(k.GetValue("IconSpacing") as string, out rh) &&
+                        int.TryParse(k.GetValue("IconVerticalSpacing") as string, out rv)) {
+                        if (rh < -1250 || rv < -1250 || rh > -900 || rv > -900) return true;
+                    }
+                }
+            }
+        } catch {}
+        var im = new ICONMETRICSW { cbSize = Marshal.SizeOf(typeof(ICONMETRICSW)) };
+        if (SystemParametersInfo(SpiGetIconMetrics, im.cbSize, ref im, 0)) {
+            if (im.iHorzSpacing > targetPx + 8 || im.iVertSpacing > targetPx + 8 ||
+                im.iHorzSpacing < targetPx - 16 || im.iVertSpacing < targetPx - 16) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static bool FixDesktopIconSpacing(bool force) {
+        int targetPx;
+        bool polluted = IsIconSpacingPolluted(out targetPx);
+        if (!force && !polluted) return false;
+        var im = new ICONMETRICSW { cbSize = Marshal.SizeOf(typeof(ICONMETRICSW)) };
+        if (SystemParametersInfo(SpiGetIconMetrics, im.cbSize, ref im, 0)) {
+            im.iHorzSpacing = targetPx;
+            im.iVertSpacing = targetPx;
+            SystemParametersInfo(SpiSetIconMetrics, im.cbSize, ref im, 3); // SPIF_UPDATEINIFILE | SPIF_SENDCHANGE
+        }
+        try {
+            using (var k = Registry.CurrentUser.OpenSubKey(@"Control Panel\Desktop\WindowMetrics", true)) {
+                if (k != null) {
+                    string s = DefaultIconTwips.ToString(CultureInfo.InvariantCulture);
+                    k.SetValue("IconSpacing", s, RegistryValueKind.String);
+                    k.SetValue("IconVerticalSpacing", s, RegistryValueKind.String);
+                }
+            }
+        } catch {}
+        UIntPtr res;
+        SendMessageTimeout(new IntPtr(0xFFFF), 0x001A, (UIntPtr)SpiSetIconMetrics, "WindowMetrics", 2, 800, out res);
+        IntPtr defView = IntPtr.Zero;
+        IntPtr progman = FindWindow("Progman", null);
+        if (progman != IntPtr.Zero) defView = FindWindowEx(progman, IntPtr.Zero, "SHELLDLL_DefView", null);
+        if (defView == IntPtr.Zero) {
+            IntPtr worker = IntPtr.Zero;
+            while ((worker = FindWindowEx(IntPtr.Zero, worker, "WorkerW", null)) != IntPtr.Zero) {
+                defView = FindWindowEx(worker, IntPtr.Zero, "SHELLDLL_DefView", null);
+                if (defView != IntPtr.Zero) break;
+            }
+        }
+        if (defView != IntPtr.Zero) {
+            IntPtr lv = FindWindowEx(defView, IntPtr.Zero, "SysListView32", null);
+            if (lv != IntPtr.Zero) {
+                IntPtr lp = new IntPtr((targetPx & 0xFFFF) | ((targetPx & 0xFFFF) << 16));
+                SendMessageTimeout(lv, LvmSetIconSpacing, UIntPtr.Zero, lp, 2, 500, out res);
+                InvalidateRect(lv, IntPtr.Zero, true);
+            }
+            SendMessageTimeout(defView, 0x0111, (UIntPtr)0x7103, IntPtr.Zero, 2, 500, out res);
+        }
+        SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);
+        return true;
+    }
+
+    static bool ApplyPosturePolicyOnce(int policy, bool userInitiated, bool kbdPresent, ref int pendingTarget, ref long lastToggleTick) {
+        SaveSlatePolicy(policy);
+        int desired = -1;
+        if (policy == PolicyDesktop) desired = 1;
+        else if (policy == PolicyTablet) desired = 0;
+        else if (userInitiated) desired = kbdPresent ? 1 : 0;
+        if (desired < 0) return true;
+
+        EnsureConvertibilityEnabled();
+        long now = Environment.TickCount & 0x7FFFFFFFL;
+        int cur = ReadConvertibleSlateMode();
+        if (pendingTarget >= 0) {
+            if (cur == pendingTarget) {
+                pendingTarget = -1;
+            } else if (!userInitiated && now >= lastToggleTick && (now - lastToggleTick) < 1500) {
+                return true;
+            } else {
+                pendingTarget = -1;
+            }
+        }
+        if (cur == desired) return true;
+        if (!SendPnp0c60Toggle()) return false;
+        pendingTarget = desired;
+        lastToggleTick = now;
+        return true;
     }
 
     static int LoadSavedMode() {
@@ -532,11 +803,17 @@ class ShengSurfaceMode : NativeWindow {
     readonly ToolStripMenuItem menuKbdBacklight;
     static readonly int[] BacklightPresets = new int[] { 0, 20, 40, 70, 100 };
     readonly ToolStripMenuItem[] kbdItems = new ToolStripMenuItem[5];
+    readonly ToolStripMenuItem menuPosture;
+    readonly ToolStripMenuItem[] postureItems = new ToolStripMenuItem[3];
     readonly System.Windows.Forms.Timer syncTimer;
     int currentMode;
     int currentAreaPct;
     bool lastKbdPresent;
     int lastKbdLevel = -1;
+    int lastSlatePolicy = PolicyAuto;
+    int lastSlateState = 1;
+    int pendingSlateTarget = -1;
+    long lastSlateToggleTick;
     int lastDeviceChangeTick;
     Icon currentIcon;
 
@@ -569,6 +846,24 @@ class ShengSurfaceMode : NativeWindow {
         title.Font = new Font(menu.Font, FontStyle.Bold);
         statusItem = new ToolStripMenuItem("正在检测驱动...") { Enabled = false };
         areaItem = new ToolStripMenuItem("有效区: --") { Enabled = false };
+
+        var postureTitle = new ToolStripMenuItem("系统形态（平板 / 桌面）") { Enabled = false };
+        postureTitle.Font = new Font(menu.Font, FontStyle.Bold);
+        menuPosture = new ToolStripMenuItem("当前形态: 检测中...");
+        string[] postureLabels = new string[] {
+            "自动跟随磁吸键盘",
+            "锁定桌面模式",
+            "锁定平板模式"
+        };
+        for (int i = 0; i < 3; i++) {
+            int pol = i;
+            var it = new ToolStripMenuItem(postureLabels[i], null, (s, e) => SelectSlatePolicy(pol));
+            postureItems[i] = it;
+            menuPosture.DropDownItems.Add(it);
+        }
+        menuPosture.DropDownItems.Add(new ToolStripSeparator());
+        menuPosture.DropDownItems.Add(new ToolStripMenuItem("一键切换（平板 ↔ 桌面）", null, (s, e) => TogglePosture()));
+        menuPosture.DropDownItems.Add(new ToolStripMenuItem("修复桌面图标间距", null, (s, e) => FixDesktopIconSpacing(true)));
 
         var extTitle = new ToolStripMenuItem("外接屏副屏模式（仅第二屏幕时生效）") { Enabled = false };
         extTitle.Font = new Font(menu.Font, FontStyle.Bold);
@@ -620,6 +915,9 @@ class ShengSurfaceMode : NativeWindow {
         menu.Items.Add(title);
         menu.Items.Add(statusItem);
         menu.Items.Add(areaItem);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(postureTitle);
+        menu.Items.Add(menuPosture);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(extTitle);
         menu.Items.Add(itemOff);
@@ -690,6 +988,36 @@ class ShengSurfaceMode : NativeWindow {
         SaveKbdBacklight(level);
         SyncKeyboardBacklight(true);
         UpdateTrayTooltip();
+    }
+
+    void SelectSlatePolicy(int policy) {
+        lastSlatePolicy = policy;
+        ApplyPosturePolicyOnce(policy, true, lastKbdPresent, ref pendingSlateTarget, ref lastSlateToggleTick);
+        FixDesktopIconSpacing(false);
+        SyncPostureMenu(false);
+        UpdateTrayTooltip();
+    }
+
+    void TogglePosture() {
+        int cur = ReadConvertibleSlateMode();
+        int nextPolicy = (cur == 0) ? PolicyDesktop : PolicyTablet;
+        SelectSlatePolicy(nextPolicy);
+    }
+
+    void SyncPostureMenu(bool enforcePolicy) {
+        lastSlatePolicy = LoadSavedSlatePolicy();
+        if (enforcePolicy && (lastSlatePolicy == PolicyDesktop || lastSlatePolicy == PolicyTablet)) {
+            ApplyPosturePolicyOnce(lastSlatePolicy, false, lastKbdPresent, ref pendingSlateTarget, ref lastSlateToggleTick);
+        }
+        int cur = ReadConvertibleSlateMode();
+        if (cur != lastSlateState) {
+            lastSlateState = cur;
+            FixDesktopIconSpacing(false);
+        }
+        menuPosture.Text = string.Format("当前: {0}（{1}）", PostureStateLabel(cur), SlatePolicyLabel(lastSlatePolicy));
+        for (int i = 0; i < 3; i++) {
+            if (postureItems[i] != null) postureItems[i].Checked = (lastSlatePolicy == i);
+        }
     }
 
     void AdjustKbdBacklight(int delta) {
@@ -764,6 +1092,7 @@ class ShengSurfaceMode : NativeWindow {
         currentAreaPct = LoadSavedAreaPct();
         SyncPenButtonMenu();
         SyncKeyboardBacklight(false);
+        SyncPostureMenu(true);
         int w, h;
         QueryPrimaryPixels(out w, out h);
         ushort q12 = EncodeRatioQ12(w, h);
@@ -865,14 +1194,49 @@ class ShengSurfaceMode : NativeWindow {
             string kbdStr = (kbdPath != null && ReadBacklightFromDriver(kbdPath, out liveKbd))
                 ? (liveKbd + "%")
                 : "detached";
-            Console.WriteLine("savedMode={0} ({1}) driverExtMode={2} ({3}) activeEmit={4} ({5}) panelOn={6} dpSecondOnly={7} display={8}x{9} aspectQ12={10} activeMm={11:F1}x{12:F1} penAreaPct={13}% ({14:F1}x{15:F1}mm) penMiddle={16} ({17}) penLower={18} ({19}) kbdBacklight={20} (saved={21})",
+            int slate = ReadConvertibleSlateMode();
+            int pol = LoadSavedSlatePolicy();
+            Console.WriteLine("savedMode={0} ({1}) driverExtMode={2} ({3}) activeEmit={4} ({5}) panelOn={6} dpSecondOnly={7} display={8}x{9} aspectQ12={10} activeMm={11:F1}x{12:F1} penAreaPct={13}% ({14:F1}x{15:F1}mm) penMiddle={16} ({17}) penLower={18} ({19}) kbdBacklight={20} (saved={21}) posture={22} slatePolicy={23}",
                 saved, ModeLabel(saved), drvMode, ModeLabel(drvMode),
                 flags & 0x0F, EmitModeLabel(flags & 0x0F),
                 (flags & 0x10) != 0 ? 1 : 0, (flags & 0x20) != 0 ? 1 : 0,
                 w, h, q12, wMm, hMm, areaPct, wMm * areaPct / 100.0, hMm * areaPct / 100.0,
                 mid, PenActionLabel(mid), low, PenActionLabel(low),
-                kbdStr, savedKbd >= 0 ? (savedKbd + "%") : "default");
+                kbdStr, savedKbd >= 0 ? (savedKbd + "%") : "default",
+                slate == 0 ? "tablet" : "desktop", SlatePolicyArgName(pol));
             return 0;
+        }
+        if (args.Length >= 1 && args[0].Equals("--fix-icons", StringComparison.OrdinalIgnoreCase)) {
+            FixDesktopIconSpacing(true);
+            Console.WriteLine("Desktop icon spacing repaired (-1128 / {0}px).", GetTargetIconPx());
+            return 0;
+        }
+        if (args.Length >= 1 && args[0].Equals("--posture", StringComparison.OrdinalIgnoreCase)) {
+            int cur = ReadConvertibleSlateMode();
+            int curPol = LoadSavedSlatePolicy();
+            if (args.Length == 1 || args[1].Equals("status", StringComparison.OrdinalIgnoreCase)) {
+                Console.WriteLine("posture={0} slatePolicy={1}", cur == 0 ? "tablet" : "desktop", SlatePolicyArgName(curPol));
+                return 0;
+            }
+            string raw = args[1].Trim().ToLowerInvariant();
+            int nextPol;
+            if (raw == "auto" || raw == "0") nextPol = PolicyAuto;
+            else if (raw == "desktop" || raw == "1") nextPol = PolicyDesktop;
+            else if (raw == "tablet" || raw == "2") nextPol = PolicyTablet;
+            else if (raw == "toggle") nextPol = (cur == 0) ? PolicyDesktop : PolicyTablet;
+            else {
+                Console.Error.WriteLine("Usage: ShengSurfaceMode.exe --posture auto|desktop|tablet|toggle|status");
+                return 2;
+            }
+            int pt = -1; long lt = 0;
+            bool kbdNow = FindBacklightHidPath() != null;
+            bool ok = ApplyPosturePolicyOnce(nextPol, true, kbdNow, ref pt, ref lt);
+            Thread.Sleep(250);
+            FixDesktopIconSpacing(false);
+            PostMessage(new IntPtr(0xFFFF), WmSyncMsg, IntPtr.Zero, IntPtr.Zero);
+            int after = ReadConvertibleSlateMode();
+            Console.WriteLine("Posture policy set: {0}, current={1}, toggleOk={2}", SlatePolicyArgName(nextPol), after == 0 ? "tablet" : "desktop", ok ? 1 : 0);
+            return ok ? 0 : 3;
         }
         if (args.Length >= 1 && args[0].Equals("--backlight", StringComparison.OrdinalIgnoreCase)) {
             string kbdPath = FindBacklightHidPath();
