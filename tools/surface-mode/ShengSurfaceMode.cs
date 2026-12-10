@@ -916,7 +916,7 @@ class ShengSurfaceMode : NativeWindow {
 
         var touchTitle = new ToolStripMenuItem("触控屏") { Enabled = false };
         touchTitle.Font = new Font(menu.Font, FontStyle.Bold);
-        itemTouchHighResp = new ToolStripMenuItem("触控高响应模式（144Hz 常驻 + 游戏模式）", null, (s, e) => ToggleTouchHighResp());
+        itemTouchHighResp = new ToolStripMenuItem("触控高响应（常驻 144Hz，减少首触延迟）", null, (s, e) => ToggleTouchHighResp());
 
         var extTitle = new ToolStripMenuItem("外接显示器 · 副屏模式（仅第二屏幕时生效）") { Enabled = false };
         extTitle.Font = new Font(menu.Font, FontStyle.Bold);
