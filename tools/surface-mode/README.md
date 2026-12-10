@@ -35,4 +35,12 @@ From the root of `NovatekTouch` in Windows PowerShell:
 .\out\ShengSurfaceMode.exe --mode off
 .\out\ShengSurfaceMode.exe --mode touchpad
 .\out\ShengSurfaceMode.exe --mode pen
+.\out\ShengSurfaceMode.exe --area 35
+.\out\ShengSurfaceMode.exe --backlight 40
+.\out\ShengSurfaceMode.exe --backlight off
+.\out\ShengSurfaceMode.exe --backlight toggle
 ```
+
+## Keyboard Backlight (Unified Tray Integration)
+
+When paired with `NanosicKeyboard` (`v2.6.7+`, exposing vendor HID collection `UsagePage=0xFF56 / Usage=0x01`, Feature Report `0x1F`), `ShengSurfaceMode` also includes a **键盘背光** submenu in the same bottom-right tray icon (`0% / 20% / 40% / 70% / 100%` plus `±10%` stepping), remembers your preferred level in `HKCU\Software\Sheng\SurfaceMode`, and automatically re-applies it on logon or whenever the magnetic keyboard is re-attached.

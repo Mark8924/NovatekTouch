@@ -20,6 +20,8 @@ class ShengSurfaceMode : NativeWindow {
     const string RegPenArea = "PenAreaPct";
     const string RegPenMiddle = "PenMiddleButton";
     const string RegPenLower = "PenLowerButton";
+    const string RegKbdBacklight = "KeyboardBacklight";
+    const string RegKbdBacklightOn = "KeyboardBacklightOn";
     const int PenActionDisabled = 0;
     const int PenActionBarrel = 1;
     const int PenActionEraser = 2;
@@ -28,6 +30,13 @@ class ShengSurfaceMode : NativeWindow {
     const byte ReportIdExtMode = 0x0D;
     const byte ReportIdPenAspect = 0x0E;
     const byte ReportIdPenArea = 0x0F;
+    const byte ReportIdKbdBacklight = 0x1F;
+    const ushort NanosicVendorId = 0x15D9;
+    const ushort NanosicProductId = 0x00A3;
+    const ushort NanosicBacklightUsagePage = 0xFF56;
+    const ushort NanosicBacklightUsage = 0x01;
+    const int WmDeviceChange = 0x0219;
+    const int DbtDevNodesChanged = 0x0007;
     const double PanelWidthMm = 263.5;
     const double PanelHeightMm = 175.7;
     const int PanelRatioQ12 = 6144; // (30480 * 4096) / 20320
@@ -54,6 +63,35 @@ class ShengSurfaceMode : NativeWindow {
         public int dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct HIDD_ATTRIBUTES {
+        public int Size;
+        public ushort VendorID;
+        public ushort ProductID;
+        public ushort VersionNumber;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct HIDP_CAPS {
+        public ushort Usage;
+        public ushort UsagePage;
+        public ushort InputReportByteLength;
+        public ushort OutputReportByteLength;
+        public ushort FeatureReportByteLength;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 17)]
+        public ushort[] Reserved;
+        public ushort NumberLinkCollectionNodes;
+        public ushort NumberInputButtonCaps;
+        public ushort NumberInputValueCaps;
+        public ushort NumberInputDataIndices;
+        public ushort NumberOutputButtonCaps;
+        public ushort NumberOutputValueCaps;
+        public ushort NumberOutputDataIndices;
+        public ushort NumberFeatureButtonCaps;
+        public ushort NumberFeatureValueCaps;
+        public ushort NumberFeatureDataIndices;
+    }
+
     [DllImport("setupapi.dll", SetLastError = true)]
     static extern IntPtr SetupDiGetClassDevs(ref Guid classGuid, IntPtr enumerator, IntPtr hwndParent, uint flags);
     [DllImport("setupapi.dll", SetLastError = true)]
@@ -68,6 +106,14 @@ class ShengSurfaceMode : NativeWindow {
     static extern bool HidD_SetFeature(SafeFileHandle handle, byte[] data, int size);
     [DllImport("hid.dll", SetLastError = true)]
     static extern bool HidD_GetFeature(SafeFileHandle handle, byte[] data, int size);
+    [DllImport("hid.dll", SetLastError = true)]
+    static extern bool HidD_GetAttributes(SafeFileHandle handle, ref HIDD_ATTRIBUTES attributes);
+    [DllImport("hid.dll", SetLastError = true)]
+    static extern bool HidD_GetPreparsedData(SafeFileHandle handle, out IntPtr preparsedData);
+    [DllImport("hid.dll", SetLastError = true)]
+    static extern bool HidD_FreePreparsedData(IntPtr preparsedData);
+    [DllImport("hid.dll", SetLastError = true)]
+    static extern int HidP_GetCaps(IntPtr preparsedData, out HIDP_CAPS capabilities);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern bool EnumDisplaySettings(string deviceName, int modeNum, ref DEVMODE devMode);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -78,6 +124,20 @@ class ShengSurfaceMode : NativeWindow {
     static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll", SetLastError = true)]
     static extern bool DestroyIcon(IntPtr hIcon);
+    [DllImport("user32.dll")]
+    static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
+    [DllImport("user32.dll")]
+    static extern bool SetProcessDPIAware();
+
+    static void EnableCrispDpi() {
+        try {
+            // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+            if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return;
+        } catch {}
+        try {
+            SetProcessDPIAware();
+        } catch {}
+    }
 
     static string FindCol06Path() {
         Guid g = HidGuid;
@@ -107,6 +167,129 @@ class ShengSurfaceMode : NativeWindow {
             SetupDiDestroyDeviceInfoList(info);
         }
         return null;
+    }
+
+    static bool IsBacklightHidCollection(string path) {
+        using (var h = CreateFile(path, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
+            if (h.IsInvalid) return false;
+            var attrs = new HIDD_ATTRIBUTES { Size = Marshal.SizeOf(typeof(HIDD_ATTRIBUTES)) };
+            if (!HidD_GetAttributes(h, ref attrs)) return false;
+            if (attrs.VendorID != NanosicVendorId || attrs.ProductID != NanosicProductId) return false;
+            IntPtr ppd;
+            if (!HidD_GetPreparsedData(h, out ppd) || ppd == IntPtr.Zero) return false;
+            try {
+                HIDP_CAPS caps;
+                if (HidP_GetCaps(ppd, out caps) != 0x00110000) return false; // HIDP_STATUS_SUCCESS
+                return caps.UsagePage == NanosicBacklightUsagePage
+                    && caps.Usage == NanosicBacklightUsage
+                    && caps.FeatureReportByteLength >= 2;
+            } finally {
+                HidD_FreePreparsedData(ppd);
+            }
+        }
+    }
+
+    static string FindBacklightHidPath() {
+        Guid g = HidGuid;
+        IntPtr info = SetupDiGetClassDevs(ref g, IntPtr.Zero, IntPtr.Zero, 0x12);
+        if (info == IntPtr.Zero || info == new IntPtr(-1)) return null;
+        try {
+            var data = new SP_DEVICE_INTERFACE_DATA { cbSize = Marshal.SizeOf(typeof(SP_DEVICE_INTERFACE_DATA)) };
+            for (uint i = 0; SetupDiEnumDeviceInterfaces(info, IntPtr.Zero, ref g, i, ref data); i++) {
+                uint req = 0;
+                SetupDiGetDeviceInterfaceDetail(info, ref data, IntPtr.Zero, 0, out req, IntPtr.Zero);
+                if (req < 8 || req > 4096) continue;
+                IntPtr buf = Marshal.AllocHGlobal((int)req);
+                try {
+                    Marshal.WriteInt32(buf, IntPtr.Size == 8 ? 8 : 6);
+                    if (SetupDiGetDeviceInterfaceDetail(info, ref data, buf, req, out req, IntPtr.Zero)) {
+                        string path = Marshal.PtrToStringUni(IntPtr.Add(buf, 4));
+                        if (path != null && IsBacklightHidCollection(path)) {
+                            return path;
+                        }
+                    }
+                } finally {
+                    Marshal.FreeHGlobal(buf);
+                }
+            }
+        } finally {
+            SetupDiDestroyDeviceInfoList(info);
+        }
+        return null;
+    }
+
+    static SafeFileHandle OpenHidForFeature(string path) {
+        var h = CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+        if (!h.IsInvalid) return h;
+        h.Dispose();
+        return CreateFile(path, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+    }
+
+    static bool PushBacklightToDriver(string path, int level) {
+        if (path == null) return false;
+        if (level < 0) level = 0;
+        if (level > 100) level = 100;
+        using (var h = OpenHidForFeature(path)) {
+            if (h.IsInvalid) return false;
+            byte[] feat = new byte[] { ReportIdKbdBacklight, (byte)level };
+            return HidD_SetFeature(h, feat, 2);
+        }
+    }
+
+    static bool ReadBacklightFromDriver(string path, out int level) {
+        level = -1;
+        if (path == null) return false;
+        using (var h = OpenHidForFeature(path)) {
+            if (h.IsInvalid) return false;
+            byte[] feat = new byte[] { ReportIdKbdBacklight, 0 };
+            if (!HidD_GetFeature(h, feat, 2)) return false;
+            level = feat[1] > 100 ? 100 : feat[1];
+            return true;
+        }
+    }
+
+    static int LoadSavedKbdBacklight() {
+        try {
+            using (var k = Registry.CurrentUser.OpenSubKey(RegPath)) {
+                if (k != null) {
+                    object v = k.GetValue(RegKbdBacklight);
+                    if (v is int && (int)v >= 0 && (int)v <= 100) return (int)v;
+                }
+            }
+        } catch {}
+        return -1; // Unset: preserve driver's current default (40%) until user changes it
+    }
+
+    static int LoadSavedKbdBacklightOn() {
+        try {
+            using (var k = Registry.CurrentUser.OpenSubKey(RegPath)) {
+                if (k != null) {
+                    object v = k.GetValue(RegKbdBacklightOn);
+                    if (v is int && (int)v >= 1 && (int)v <= 100) return (int)v;
+                }
+            }
+        } catch {}
+        return 40;
+    }
+
+    static void SaveKbdBacklight(int level) {
+        if (level < 0) level = 0;
+        if (level > 100) level = 100;
+        try {
+            using (var k = Registry.CurrentUser.CreateSubKey(RegPath)) {
+                if (k != null) {
+                    k.SetValue(RegKbdBacklight, level, RegistryValueKind.DWord);
+                    if (level > 0) {
+                        k.SetValue(RegKbdBacklightOn, level, RegistryValueKind.DWord);
+                    }
+                }
+            }
+        } catch {}
+    }
+
+    static string KbdBacklightLabel(int level) {
+        if (level <= 0) return "关闭 (0%)";
+        return level + "%";
     }
 
     static int LoadSavedMode() {
@@ -287,10 +470,14 @@ class ShengSurfaceMode : NativeWindow {
         Color accent = mode == 2 ? Color.FromArgb(16, 185, 129)
                      : mode == 1 ? Color.FromArgb(56, 189, 248)
                                  : Color.FromArgb(148, 163, 184);
-        using (var bmp = new Bitmap(32, 32))
+        int sz = Math.Max(32, Math.Max(SystemInformation.SmallIconSize.Width, SystemInformation.SmallIconSize.Height));
+        float s = sz / 32.0f;
+        using (var bmp = new Bitmap(sz, sz))
         using (var g = Graphics.FromImage(bmp)) {
             g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             g.Clear(Color.Transparent);
+            g.ScaleTransform(s, s);
             using (var bg = new SolidBrush(Color.FromArgb(30, 41, 59)))
             using (var border = new Pen(accent, 2.5f)) {
                 g.FillRectangle(bg, 3, 6, 26, 20);
@@ -342,9 +529,15 @@ class ShengSurfaceMode : NativeWindow {
     readonly ToolStripMenuItem menuPenMiddle, menuPenLower;
     readonly ToolStripMenuItem[] midItems = new ToolStripMenuItem[4];
     readonly ToolStripMenuItem[] lowItems = new ToolStripMenuItem[4];
+    readonly ToolStripMenuItem menuKbdBacklight;
+    static readonly int[] BacklightPresets = new int[] { 0, 20, 40, 70, 100 };
+    readonly ToolStripMenuItem[] kbdItems = new ToolStripMenuItem[5];
     readonly System.Windows.Forms.Timer syncTimer;
     int currentMode;
     int currentAreaPct;
+    bool lastKbdPresent;
+    int lastKbdLevel = -1;
+    int lastDeviceChangeTick;
     Icon currentIcon;
 
     static ToolStripMenuItem BuildPenButtonSubmenu(string prefix, ToolStripMenuItem[] slots, Action<int> onPick) {
@@ -371,14 +564,17 @@ class ShengSurfaceMode : NativeWindow {
         currentAreaPct = LoadSavedAreaPct();
 
         menu = new ContextMenuStrip();
-        var title = new ToolStripMenuItem("仅外接显示器 · 平板表面模式") { Enabled = false };
-        title.Font = new Font(title.Font, FontStyle.Bold);
+        menu.Font = SystemFonts.MessageBoxFont;
+        var title = new ToolStripMenuItem("小米平板 6S Pro 硬件助手") { Enabled = false };
+        title.Font = new Font(menu.Font, FontStyle.Bold);
         statusItem = new ToolStripMenuItem("正在检测驱动...") { Enabled = false };
         areaItem = new ToolStripMenuItem("有效区: --") { Enabled = false };
 
-        itemOff = new ToolStripMenuItem("关闭（禁用触控与手写笔）", null, (s, e) => SelectMode(0));
-        itemTouchpad = new ToolStripMenuItem("触摸板", null, (s, e) => SelectMode(1));
-        itemPen = new ToolStripMenuItem("数位板（手写笔 + 防误触 + 等比映射）", null, (s, e) => SelectMode(2));
+        var extTitle = new ToolStripMenuItem("外接屏副屏模式（仅第二屏幕时生效）") { Enabled = false };
+        extTitle.Font = new Font(menu.Font, FontStyle.Bold);
+        itemOff = new ToolStripMenuItem("关闭触控与手写笔", null, (s, e) => SelectMode(0));
+        itemTouchpad = new ToolStripMenuItem("触摸板模式", null, (s, e) => SelectMode(1));
+        itemPen = new ToolStripMenuItem("数位板模式（防误触 + 等比映射）", null, (s, e) => SelectMode(2));
         menuPenArea = new ToolStripMenuItem("数位板有效区域");
         string[] areaLabels = new string[] {
             "100% 全幅（手写 / 绘画，约 264×148mm）",
@@ -393,19 +589,39 @@ class ShengSurfaceMode : NativeWindow {
             areaItems[i] = it;
             menuPenArea.DropDownItems.Add(it);
         }
-        var penTitle = new ToolStripMenuItem("手写笔侧键功能") { Enabled = false };
-        penTitle.Font = new Font(penTitle.Font, FontStyle.Bold);
+        var penTitle = new ToolStripMenuItem("手写笔侧键") { Enabled = false };
+        penTitle.Font = new Font(menu.Font, FontStyle.Bold);
         menuPenMiddle = BuildPenButtonSubmenu("中键（上侧键）", midItems, a => SelectPenButton(RegPenMiddle, a));
         menuPenLower = BuildPenButtonSubmenu("下键（近笔尖）", lowItems, a => SelectPenButton(RegPenLower, a));
         var itemPenSettings = new ToolStripMenuItem("打开 Windows 笔设置...", null, (s, e) => {
             try { System.Diagnostics.Process.Start("ms-settings:pen"); } catch {}
         });
+        var kbdTitle = new ToolStripMenuItem("磁吸键盘") { Enabled = false };
+        kbdTitle.Font = new Font(menu.Font, FontStyle.Bold);
+        menuKbdBacklight = new ToolStripMenuItem("键盘背光: 检测中...");
+        string[] kbdLabels = new string[] {
+            "关闭 (0%)",
+            "微亮 (20%)",
+            "中亮 (40%)",
+            "较亮 (70%)",
+            "最亮 (100%)"
+        };
+        for (int i = 0; i < BacklightPresets.Length; i++) {
+            int lvl = BacklightPresets[i];
+            var it = new ToolStripMenuItem(kbdLabels[i], null, (s, e) => SelectKbdBacklight(lvl));
+            kbdItems[i] = it;
+            menuKbdBacklight.DropDownItems.Add(it);
+        }
+        menuKbdBacklight.DropDownItems.Add(new ToolStripSeparator());
+        menuKbdBacklight.DropDownItems.Add(new ToolStripMenuItem("调亮 (+10%)", null, (s, e) => AdjustKbdBacklight(10)));
+        menuKbdBacklight.DropDownItems.Add(new ToolStripMenuItem("调暗 (-10%)", null, (s, e) => AdjustKbdBacklight(-10)));
         var itemExit = new ToolStripMenuItem("退出", null, (s, e) => Application.Exit());
 
         menu.Items.Add(title);
         menu.Items.Add(statusItem);
         menu.Items.Add(areaItem);
         menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(extTitle);
         menu.Items.Add(itemOff);
         menu.Items.Add(itemTouchpad);
         menu.Items.Add(itemPen);
@@ -416,6 +632,9 @@ class ShengSurfaceMode : NativeWindow {
         menu.Items.Add(menuPenLower);
         menu.Items.Add(itemPenSettings);
         menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(kbdTitle);
+        menu.Items.Add(menuKbdBacklight);
+        menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(itemExit);
 
         currentIcon = BuildTrayIcon(currentMode);
@@ -423,7 +642,7 @@ class ShengSurfaceMode : NativeWindow {
             Icon = currentIcon,
             Visible = true,
             ContextMenuStrip = menu,
-            Text = "外接屏表面模式"
+            Text = "小米平板 6S Pro 硬件助手"
         };
         tray.MouseUp += (s, e) => {
             if (e.Button == MouseButtons.Left) {
@@ -465,6 +684,70 @@ class ShengSurfaceMode : NativeWindow {
         SyncPenButtonMenu();
     }
 
+    void SelectKbdBacklight(int level) {
+        if (level < 0) level = 0;
+        if (level > 100) level = 100;
+        SaveKbdBacklight(level);
+        SyncKeyboardBacklight(true);
+        UpdateTrayTooltip();
+    }
+
+    void AdjustKbdBacklight(int delta) {
+        int baseLevel = lastKbdLevel >= 0 ? lastKbdLevel : LoadSavedKbdBacklight();
+        if (baseLevel < 0) baseLevel = 40;
+        int next = baseLevel + delta;
+        if (next < 0) next = 0;
+        if (next > 100) next = 100;
+        SelectKbdBacklight(next);
+    }
+
+    void SyncKeyboardBacklight(bool forcePush) {
+        int saved = LoadSavedKbdBacklight();
+        string path = FindBacklightHidPath();
+        if (path == null) {
+            lastKbdPresent = false;
+            lastKbdLevel = -1;
+            menuKbdBacklight.Text = saved >= 0
+                ? string.Format("键盘背光: 未连接（预设 {0}）", KbdBacklightLabel(saved))
+                : "键盘背光（未连接）";
+            for (int i = 0; i < BacklightPresets.Length; i++) {
+                if (kbdItems[i] != null) kbdItems[i].Checked = (saved == BacklightPresets[i]);
+            }
+            return;
+        }
+        bool justAttached = !lastKbdPresent;
+        if ((justAttached || forcePush) && saved >= 0) {
+            PushBacklightToDriver(path, saved);
+        }
+        int live;
+        if (!ReadBacklightFromDriver(path, out live)) {
+            live = saved >= 0 ? saved : 40;
+        }
+        lastKbdPresent = true;
+        lastKbdLevel = live;
+        menuKbdBacklight.Text = "键盘背光: " + KbdBacklightLabel(live);
+        for (int i = 0; i < BacklightPresets.Length; i++) {
+            if (kbdItems[i] != null) kbdItems[i].Checked = (live == BacklightPresets[i]);
+        }
+    }
+
+    bool lastDriverOk;
+    int lastActiveEmit;
+
+    void UpdateTrayTooltip() {
+        string tip;
+        if (lastDriverOk) {
+            tip = lastKbdPresent
+                ? string.Format("小米平板 6S Pro 助手 · {0} | 背光 {1}", ModeLabel(currentMode), KbdBacklightLabel(lastKbdLevel))
+                : string.Format("小米平板 6S Pro 助手 · {0}", ModeLabel(currentMode));
+        } else {
+            tip = lastKbdPresent
+                ? string.Format("小米平板 6S Pro 助手 · 背光 {0}", KbdBacklightLabel(lastKbdLevel))
+                : "小米平板 6S Pro 助手 · 等待驱动";
+        }
+        tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
+    }
+
     void SyncPenButtonMenu() {
         int mid = LoadPenButtonAction(RegPenMiddle, PenActionBarrel);
         int low = LoadPenButtonAction(RegPenLower, PenActionShortcut);
@@ -480,6 +763,7 @@ class ShengSurfaceMode : NativeWindow {
         currentMode = LoadSavedMode();
         currentAreaPct = LoadSavedAreaPct();
         SyncPenButtonMenu();
+        SyncKeyboardBacklight(false);
         int w, h;
         QueryPrimaryPixels(out w, out h);
         ushort q12 = EncodeRatioQ12(w, h);
@@ -504,8 +788,10 @@ class ShengSurfaceMode : NativeWindow {
         wMm = wMm * currentAreaPct / 100.0;
         hMm = hMm * currentAreaPct / 100.0;
 
+        lastDriverOk = ok;
         if (ok) {
             int activeEmit = flags & 0x0F;
+            lastActiveEmit = activeEmit;
             bool dpSecond = (flags & 0x20) != 0;
             statusItem.Text = "状态: " + EmitModeLabel(activeEmit);
             if (dpSecond) {
@@ -515,19 +801,25 @@ class ShengSurfaceMode : NativeWindow {
                 areaItem.Text = string.Format(CultureInfo.InvariantCulture,
                     "当前屏幕 {0}x{1} (仅外接屏时按「{2}」生效)", w, h, ModeLabel(currentMode));
             }
-            string tip = string.Format("外接屏模式: {0} ({1})", ModeLabel(currentMode), EmitModeLabel(activeEmit));
-            tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
         } else {
             statusItem.Text = "状态: 等待 NovatekTouch 驱动...";
             areaItem.Text = "未检测到 NVTK3653 COL06 接口";
-            tray.Text = "外接屏模式: 等待驱动";
         }
+        UpdateTrayTooltip();
     }
 
     protected override void WndProc(ref Message m) {
         if (m.Msg == (int)WmSyncMsg) {
             SyncWithDriver();
             return;
+        }
+        if (m.Msg == WmDeviceChange && m.WParam == (IntPtr)DbtDevNodesChanged) {
+            int now = Environment.TickCount;
+            if (unchecked(now - lastDeviceChangeTick) >= 400) {
+                lastDeviceChangeTick = now;
+                SyncKeyboardBacklight(false);
+                UpdateTrayTooltip();
+            }
         }
         base.WndProc(ref m);
     }
@@ -552,6 +844,7 @@ class ShengSurfaceMode : NativeWindow {
 
     [STAThread]
     static int Main(string[] args) {
+        EnableCrispDpi();
         if (args.Length >= 1 && args[0].Equals("--status", StringComparison.OrdinalIgnoreCase)) {
             int saved = LoadSavedMode();
             int drvMode; byte flags; ushort q12;
@@ -566,12 +859,73 @@ class ShengSurfaceMode : NativeWindow {
             int areaPct = LoadSavedAreaPct();
             int mid = LoadPenButtonAction(RegPenMiddle, PenActionBarrel);
             int low = LoadPenButtonAction(RegPenLower, PenActionShortcut);
-            Console.WriteLine("savedMode={0} ({1}) driverExtMode={2} ({3}) activeEmit={4} ({5}) panelOn={6} dpSecondOnly={7} display={8}x{9} aspectQ12={10} activeMm={11:F1}x{12:F1} penAreaPct={13}% ({14:F1}x{15:F1}mm) penMiddle={16} ({17}) penLower={18} ({19})",
+            int savedKbd = LoadSavedKbdBacklight();
+            string kbdPath = FindBacklightHidPath();
+            int liveKbd = -1;
+            string kbdStr = (kbdPath != null && ReadBacklightFromDriver(kbdPath, out liveKbd))
+                ? (liveKbd + "%")
+                : "detached";
+            Console.WriteLine("savedMode={0} ({1}) driverExtMode={2} ({3}) activeEmit={4} ({5}) panelOn={6} dpSecondOnly={7} display={8}x{9} aspectQ12={10} activeMm={11:F1}x{12:F1} penAreaPct={13}% ({14:F1}x{15:F1}mm) penMiddle={16} ({17}) penLower={18} ({19}) kbdBacklight={20} (saved={21})",
                 saved, ModeLabel(saved), drvMode, ModeLabel(drvMode),
                 flags & 0x0F, EmitModeLabel(flags & 0x0F),
                 (flags & 0x10) != 0 ? 1 : 0, (flags & 0x20) != 0 ? 1 : 0,
                 w, h, q12, wMm, hMm, areaPct, wMm * areaPct / 100.0, hMm * areaPct / 100.0,
-                mid, PenActionLabel(mid), low, PenActionLabel(low));
+                mid, PenActionLabel(mid), low, PenActionLabel(low),
+                kbdStr, savedKbd >= 0 ? (savedKbd + "%") : "default");
+            return 0;
+        }
+        if (args.Length >= 1 && args[0].Equals("--backlight", StringComparison.OrdinalIgnoreCase)) {
+            string kbdPath = FindBacklightHidPath();
+            int live = -1;
+            bool hasLive = (kbdPath != null && ReadBacklightFromDriver(kbdPath, out live));
+            if (args.Length == 1 || args[1].Equals("status", StringComparison.OrdinalIgnoreCase)) {
+                int savedKbd = LoadSavedKbdBacklight();
+                Console.WriteLine("kbdBacklight={0} saved={1}",
+                    hasLive ? (live + "%") : "detached",
+                    savedKbd >= 0 ? (savedKbd + "%") : "default");
+                return hasLive ? 0 : 1;
+            }
+            string raw = args[1].Trim().ToLowerInvariant();
+            int target = -1;
+            if (raw == "off") {
+                target = 0;
+            } else if (raw == "on") {
+                target = LoadSavedKbdBacklightOn();
+            } else if (raw == "toggle") {
+                int cur = hasLive ? live : LoadSavedKbdBacklight();
+                target = (cur > 0) ? 0 : LoadSavedKbdBacklightOn();
+            } else if ((raw.StartsWith("+") || raw.StartsWith("-")) && raw.Length >= 2) {
+                int delta;
+                if (!int.TryParse(raw, out delta)) {
+                    Console.Error.WriteLine("Usage: ShengSurfaceMode.exe --backlight <0..100|off|on|toggle|+N|-N|status>");
+                    return 2;
+                }
+                int cur = hasLive ? live : LoadSavedKbdBacklight();
+                if (cur < 0) cur = 40;
+                target = cur + delta;
+                if (target < 0) target = 0;
+                if (target > 100) target = 100;
+            } else {
+                if (raw.EndsWith("%")) raw = raw.Substring(0, raw.Length - 1);
+                if (!int.TryParse(raw, out target) || target < 0 || target > 100) {
+                    Console.Error.WriteLine("Usage: ShengSurfaceMode.exe --backlight <0..100|off|on|toggle|+N|-N|status>");
+                    return 2;
+                }
+            }
+            SaveKbdBacklight(target);
+            bool pushed = (kbdPath != null) && PushBacklightToDriver(kbdPath, target);
+            int rb = target;
+            if (pushed) ReadBacklightFromDriver(kbdPath, out rb);
+            PostMessage(new IntPtr(0xFFFF), WmSyncMsg, IntPtr.Zero, IntPtr.Zero);
+            if (kbdPath == null) {
+                Console.WriteLine("Keyboard backlight saved: {0}% (keyboard detached; will apply on attach)", target);
+                return 0;
+            }
+            if (!pushed) {
+                Console.Error.WriteLine("Saved keyboard backlight={0}%, but NanosicKeyboard HID feature 0x1F rejected the request.", target);
+                return 3;
+            }
+            Console.WriteLine("Keyboard backlight set: {0}% (readback={1}%)", target, rb);
             return 0;
         }
         if (args.Length == 2 && (args[0].Equals("--middle", StringComparison.OrdinalIgnoreCase) || args[0].Equals("--lower", StringComparison.OrdinalIgnoreCase))) {
