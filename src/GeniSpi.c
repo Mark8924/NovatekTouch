@@ -372,19 +372,41 @@ static int transfer_dma(struct geni_spi *s, const uint8_t *tx, uint8_t *rx, size
     int status = GENI_ERR_TIMEOUT;
     if (use_irq) {
         int wr_rc = GENI_ERR_TIMEOUT;
-        /* Ignore any stale DPC wakeup from an older transfer by matching irq_done_seq == seq */
-        for (unsigned tries = 0U; tries < 4U; tries++) {
-            if (__atomic_load_n(&s->irq_done_seq, __ATOMIC_ACQUIRE) == seq) {
-                wr_rc = 0;
-                break;
+        /* Tiny control/peek transfers (<=128B: 3B set_page = 2.5us, 59B peek = 49us at 9.6MHz)
+         * usually complete before KeWaitForSingleObject can even block; check irq_done_seq
+         * briefly first to avoid scheduler/DPC overhead while remaining 100% ISR-driven. */
+        if (len <= 128U) {
+            for (unsigned u = 0U; u < 120U; u++) {
+                if (__atomic_load_n(&s->irq_done_seq, __ATOMIC_ACQUIRE) == seq) {
+                    wr_rc = 0;
+                    break;
+                }
+                if (s->se.delay_us) s->se.delay_us(s->se.ctx, 1);
             }
-            wr_rc = s->irq_wait(s->irq_ctx, 50U);
-            if (__atomic_load_n(&s->irq_done_seq, __ATOMIC_ACQUIRE) == seq) {
-                wr_rc = 0;
-                break;
+        }
+        if (wr_rc != 0) {
+            /* Wire-aware tight IRQ timeout (5ms for <=128B, ~6ms for 2KB pen, ~9ms for 5KB finger)
+             * so a single missed/wedged GIC_SPI 357 never stalls 50ms per SPI transfer (4x200ms=800ms!). */
+            unsigned wire_ms = (s->cur_speed_hz >= 1000000U)
+                ? (unsigned)(((uint64_t)len * 8000ULL) / s->cur_speed_hz) + 1U
+                : 10U;
+            unsigned wait_ms = wire_ms + 4U;
+            if (wait_ms < 5U) wait_ms = 5U;
+            if (wait_ms > 50U) wait_ms = 50U;
+            /* Ignore any stale DPC wakeup from an older transfer by matching irq_done_seq == seq */
+            for (unsigned tries = 0U; tries < 4U; tries++) {
+                if (__atomic_load_n(&s->irq_done_seq, __ATOMIC_ACQUIRE) == seq) {
+                    wr_rc = 0;
+                    break;
+                }
+                wr_rc = s->irq_wait(s->irq_ctx, wait_ms);
+                if (__atomic_load_n(&s->irq_done_seq, __ATOMIC_ACQUIRE) == seq) {
+                    wr_rc = 0;
+                    break;
+                }
+                if (wr_rc == GENI_ERR_TIMEOUT)
+                    break;
             }
-            if (wr_rc == GENI_ERR_TIMEOUT)
-                break;
         }
         __atomic_store_n(&s->irq_active, 0U, __ATOMIC_RELEASE);
         if (wr_rc == 0 && !__atomic_load_n(&s->irq_err, __ATOMIC_ACQUIRE)) {
@@ -402,6 +424,7 @@ static int transfer_dma(struct geni_spi *s, const uint8_t *tx, uint8_t *rx, size
             uint32_t ts = tx ? rd(s, SE_DMA_TX_IRQ_STAT) : 0U;
             uint32_t rs = rx ? rd(s, SE_DMA_RX_IRQ_STAT) : 0U;
             uint32_t ms = rd(s, SE_GENI_M_IRQ_STATUS);
+            uint32_t ss = rd(s, SE_GENI_S_IRQ_STATUS);
             int tx_ok = (!tx) || ((ts & GENI_DMA_DONE) != 0U) || !__atomic_load_n(&s->irq_tx_pending, __ATOMIC_ACQUIRE);
             int rx_ok = (!rx) || ((rs & GENI_DMA_DONE) != 0U) || !__atomic_load_n(&s->irq_rx_pending, __ATOMIC_ACQUIRE);
             int has_err = ((ts & GENI_DMA_AHB_ERR) || (rs & GENI_DMA_AHB_ERR) || (ms & GENI_M_ERRORS));
@@ -409,6 +432,8 @@ static int transfer_dma(struct geni_spi *s, const uint8_t *tx, uint8_t *rx, size
                 if (ts) wr(s, SE_DMA_TX_IRQ_CLR, ts);
                 if (rs) wr(s, SE_DMA_RX_IRQ_CLR, rs);
                 if (ms) wr(s, SE_GENI_M_IRQ_CLEAR, ms);
+                if (ss) wr(s, SE_GENI_S_IRQ_CLEAR, ss);
+                (void)rd(s, SE_GENI_M_IRQ_STATUS);
                 __atomic_fetch_add(&s->missed_irq_count, 1U, __ATOMIC_RELAXED);
                 status = 0;
             } else {

@@ -17,6 +17,7 @@ using Microsoft.Win32.SafeHandles;
 class ShengSurfaceMode : NativeWindow {
     const string RegPath = @"Software\Sheng\SurfaceMode";
     const string RegValue = "ExtMode";
+    const string RegPenArea = "PenAreaPct";
     const string RegPenMiddle = "PenMiddleButton";
     const string RegPenLower = "PenLowerButton";
     const int PenActionDisabled = 0;
@@ -26,6 +27,7 @@ class ShengSurfaceMode : NativeWindow {
     const string MutexName = @"Local\Sheng.M80p.SurfaceMode";
     const byte ReportIdExtMode = 0x0D;
     const byte ReportIdPenAspect = 0x0E;
+    const byte ReportIdPenArea = 0x0F;
     const double PanelWidthMm = 263.5;
     const double PanelHeightMm = 175.7;
     const int PanelRatioQ12 = 6144; // (30480 * 4096) / 20320
@@ -127,6 +129,28 @@ class ShengSurfaceMode : NativeWindow {
         } catch {}
     }
 
+    static int LoadSavedAreaPct() {
+        try {
+            using (var k = Registry.CurrentUser.OpenSubKey(RegPath)) {
+                if (k != null) {
+                    object v = k.GetValue(RegPenArea);
+                    if (v is int && (int)v >= 25 && (int)v <= 100) return (int)v;
+                }
+            }
+        } catch {}
+        return 100;
+    }
+
+    static void SaveAreaPct(int pct) {
+        if (pct < 25) pct = 25;
+        if (pct > 100) pct = 100;
+        try {
+            using (var k = Registry.CurrentUser.CreateSubKey(RegPath)) {
+                if (k != null) k.SetValue(RegPenArea, pct, RegistryValueKind.DWord);
+            }
+        } catch {}
+    }
+
     static int LoadPenButtonAction(string valueName, int fallback) {
         try {
             using (var k = Registry.CurrentUser.OpenSubKey(RegPath)) {
@@ -202,7 +226,7 @@ class ShengSurfaceMode : NativeWindow {
         }
     }
 
-    static bool PushToDriver(int extMode, ushort ratioQ12, out byte activeFlags, out ushort readBackQ12) {
+    static bool PushToDriver(int extMode, ushort ratioQ12, int areaPct, out byte activeFlags, out ushort readBackQ12) {
         activeFlags = 0;
         readBackQ12 = 0;
         string path = FindCol06Path();
@@ -210,8 +234,10 @@ class ShengSurfaceMode : NativeWindow {
         using (var h = CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
             if (h.IsInvalid) return false;
             byte[] aspect = new byte[] { ReportIdPenAspect, (byte)(ratioQ12 & 0xFF), (byte)(ratioQ12 >> 8) };
+            byte[] area = new byte[] { ReportIdPenArea, (byte)(areaPct & 0xFF), (byte)(areaPct >> 8) };
             byte[] mode = new byte[] { ReportIdExtMode, (byte)extMode, 0 };
             if (!HidD_SetFeature(h, aspect, 3)) return false;
+            HidD_SetFeature(h, area, 3); // Tolerate older driver builds without 0x0F
             if (!HidD_SetFeature(h, mode, 3)) return false;
             byte[] qMode = new byte[] { ReportIdExtMode, 0, 0 };
             if (HidD_GetFeature(h, qMode, 3)) activeFlags = qMode[2];
@@ -310,11 +336,15 @@ class ShengSurfaceMode : NativeWindow {
     readonly ToolStripMenuItem statusItem;
     readonly ToolStripMenuItem areaItem;
     readonly ToolStripMenuItem itemOff, itemTouchpad, itemPen;
+    readonly ToolStripMenuItem menuPenArea;
+    static readonly int[] AreaPresets = new int[] { 100, 65, 50, 35, 28 };
+    readonly ToolStripMenuItem[] areaItems = new ToolStripMenuItem[5];
     readonly ToolStripMenuItem menuPenMiddle, menuPenLower;
     readonly ToolStripMenuItem[] midItems = new ToolStripMenuItem[4];
     readonly ToolStripMenuItem[] lowItems = new ToolStripMenuItem[4];
     readonly System.Windows.Forms.Timer syncTimer;
     int currentMode;
+    int currentAreaPct;
     Icon currentIcon;
 
     static ToolStripMenuItem BuildPenButtonSubmenu(string prefix, ToolStripMenuItem[] slots, Action<int> onPick) {
@@ -338,6 +368,7 @@ class ShengSurfaceMode : NativeWindow {
     ShengSurfaceMode() {
         CreateHandle(new CreateParams { Caption = "ShengSurfaceModeWindow" });
         currentMode = LoadSavedMode();
+        currentAreaPct = LoadSavedAreaPct();
 
         menu = new ContextMenuStrip();
         var title = new ToolStripMenuItem("仅外接显示器 · 平板表面模式") { Enabled = false };
@@ -348,6 +379,20 @@ class ShengSurfaceMode : NativeWindow {
         itemOff = new ToolStripMenuItem("关闭（禁用触控与手写笔）", null, (s, e) => SelectMode(0));
         itemTouchpad = new ToolStripMenuItem("触摸板", null, (s, e) => SelectMode(1));
         itemPen = new ToolStripMenuItem("数位板（手写笔 + 防误触 + 等比映射）", null, (s, e) => SelectMode(2));
+        menuPenArea = new ToolStripMenuItem("数位板有效区域");
+        string[] areaLabels = new string[] {
+            "100% 全幅（手写 / 绘画，约 264×148mm）",
+            "65% 中等（约 171×96mm）",
+            "50% 紧凑（约 132×74mm）",
+            "35% 音游标准（约 92×52mm）",
+            "28% 极小手腕流（约 74×42mm）"
+        };
+        for (int i = 0; i < AreaPresets.Length; i++) {
+            int pct = AreaPresets[i];
+            var it = new ToolStripMenuItem(areaLabels[i], null, (s, e) => SelectAreaPct(pct));
+            areaItems[i] = it;
+            menuPenArea.DropDownItems.Add(it);
+        }
         var penTitle = new ToolStripMenuItem("手写笔侧键功能") { Enabled = false };
         penTitle.Font = new Font(penTitle.Font, FontStyle.Bold);
         menuPenMiddle = BuildPenButtonSubmenu("中键（上侧键）", midItems, a => SelectPenButton(RegPenMiddle, a));
@@ -364,6 +409,7 @@ class ShengSurfaceMode : NativeWindow {
         menu.Items.Add(itemOff);
         menu.Items.Add(itemTouchpad);
         menu.Items.Add(itemPen);
+        menu.Items.Add(menuPenArea);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(penTitle);
         menu.Items.Add(menuPenMiddle);
@@ -408,6 +454,12 @@ class ShengSurfaceMode : NativeWindow {
         SyncWithDriver();
     }
 
+    void SelectAreaPct(int pct) {
+        currentAreaPct = pct;
+        SaveAreaPct(pct);
+        SyncWithDriver();
+    }
+
     void SelectPenButton(string regName, int action) {
         SavePenButtonAction(regName, action);
         SyncPenButtonMenu();
@@ -426,16 +478,21 @@ class ShengSurfaceMode : NativeWindow {
 
     void SyncWithDriver() {
         currentMode = LoadSavedMode();
+        currentAreaPct = LoadSavedAreaPct();
         SyncPenButtonMenu();
         int w, h;
         QueryPrimaryPixels(out w, out h);
         ushort q12 = EncodeRatioQ12(w, h);
         byte flags; ushort rbQ12;
-        bool ok = PushToDriver(currentMode, q12, out flags, out rbQ12);
+        bool ok = PushToDriver(currentMode, q12, currentAreaPct, out flags, out rbQ12);
 
         itemOff.Checked = (currentMode == 0);
         itemTouchpad.Checked = (currentMode == 1);
         itemPen.Checked = (currentMode == 2);
+        menuPenArea.Text = string.Format("数位板有效区域: {0}%", currentAreaPct);
+        for (int i = 0; i < AreaPresets.Length; i++) {
+            if (areaItems[i] != null) areaItems[i].Checked = (currentAreaPct == AreaPresets[i]);
+        }
 
         Icon nextIcon = BuildTrayIcon(currentMode);
         tray.Icon = nextIcon;
@@ -444,6 +501,8 @@ class ShengSurfaceMode : NativeWindow {
 
         double wMm, hMm;
         ComputeActiveMm(q12, out wMm, out hMm);
+        wMm = wMm * currentAreaPct / 100.0;
+        hMm = hMm * currentAreaPct / 100.0;
 
         if (ok) {
             int activeEmit = flags & 0x0F;
@@ -504,13 +563,15 @@ class ShengSurfaceMode : NativeWindow {
             }
             double wMm, hMm;
             ComputeActiveMm(q12, out wMm, out hMm);
+            int areaPct = LoadSavedAreaPct();
             int mid = LoadPenButtonAction(RegPenMiddle, PenActionBarrel);
             int low = LoadPenButtonAction(RegPenLower, PenActionShortcut);
-            Console.WriteLine("savedMode={0} ({1}) driverExtMode={2} ({3}) activeEmit={4} ({5}) panelOn={6} dpSecondOnly={7} display={8}x{9} aspectQ12={10} activeMm={11:F1}x{12:F1} penMiddle={13} ({14}) penLower={15} ({16})",
+            Console.WriteLine("savedMode={0} ({1}) driverExtMode={2} ({3}) activeEmit={4} ({5}) panelOn={6} dpSecondOnly={7} display={8}x{9} aspectQ12={10} activeMm={11:F1}x{12:F1} penAreaPct={13}% ({14:F1}x{15:F1}mm) penMiddle={16} ({17}) penLower={18} ({19})",
                 saved, ModeLabel(saved), drvMode, ModeLabel(drvMode),
                 flags & 0x0F, EmitModeLabel(flags & 0x0F),
                 (flags & 0x10) != 0 ? 1 : 0, (flags & 0x20) != 0 ? 1 : 0,
-                w, h, q12, wMm, hMm, mid, PenActionLabel(mid), low, PenActionLabel(low));
+                w, h, q12, wMm, hMm, areaPct, wMm * areaPct / 100.0, hMm * areaPct / 100.0,
+                mid, PenActionLabel(mid), low, PenActionLabel(low));
             return 0;
         }
         if (args.Length == 2 && (args[0].Equals("--middle", StringComparison.OrdinalIgnoreCase) || args[0].Equals("--lower", StringComparison.OrdinalIgnoreCase))) {
@@ -525,6 +586,25 @@ class ShengSurfaceMode : NativeWindow {
             Console.WriteLine("{0} button set: {1} ({2})", isMid ? "Middle" : "Lower", act, PenActionLabel(act));
             return 0;
         }
+        if (args.Length == 2 && args[0].Equals("--area", StringComparison.OrdinalIgnoreCase)) {
+            int pct;
+            if (!int.TryParse(args[1], out pct) || pct < 25 || pct > 100) {
+                Console.Error.WriteLine("Usage: ShengSurfaceMode.exe --area <25..100>");
+                return 2;
+            }
+            SaveAreaPct(pct);
+            int m = LoadSavedMode();
+            int w, h;
+            QueryPrimaryPixels(out w, out h);
+            ushort q12 = EncodeRatioQ12(w, h);
+            byte flags; ushort rb;
+            PushToDriver(m, q12, pct, out flags, out rb);
+            PostMessage(new IntPtr(0xFFFF), WmSyncMsg, IntPtr.Zero, IntPtr.Zero);
+            double wMm, hMm;
+            ComputeActiveMm(q12, out wMm, out hMm);
+            Console.WriteLine("Area set: {0}% ({1:F1}x{2:F1}mm)", pct, wMm * pct / 100.0, hMm * pct / 100.0);
+            return 0;
+        }
         if (args.Length == 2 && args[0].Equals("--mode", StringComparison.OrdinalIgnoreCase)) {
             int m = ParseModeArg(args[1]);
             if (m < 0) {
@@ -532,11 +612,12 @@ class ShengSurfaceMode : NativeWindow {
                 return 2;
             }
             SaveMode(m);
+            int pct = LoadSavedAreaPct();
             int w, h;
             QueryPrimaryPixels(out w, out h);
             ushort q12 = EncodeRatioQ12(w, h);
             byte flags; ushort rb;
-            bool ok = PushToDriver(m, q12, out flags, out rb);
+            bool ok = PushToDriver(m, q12, pct, out flags, out rb);
             PostMessage(new IntPtr(0xFFFF), WmSyncMsg, IntPtr.Zero, IntPtr.Zero); // HWND_BROADCAST
             if (!ok) {
                 Console.Error.WriteLine("Saved mode={0} ({1}), but NovatekTouch COL06 did not accept feature 0x0D/0x0E.", m, ModeLabel(m));

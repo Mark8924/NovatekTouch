@@ -118,6 +118,7 @@ struct nvt_fw_info {
 int nvt_get_fw_info(struct nvt_chip *c, struct nvt_fw_info *info);
 // Host command {0xbf, cmd, 0, lo, hi} at the event buffer; the firmware clears the first byte when it has taken it.
 int nvt_set_custom_cmd(struct nvt_chip *c, uint8_t cmd, uint16_t value);
+int nvt_set_charger_mode(struct nvt_chip *c, int supplied);
 int nvt_sync_pen_scan(struct nvt_chip *c, int wanted);
 int nvt_set_doze_delay(struct nvt_chip *c, uint16_t value);
 int nvt_start_scanning(struct nvt_chip *c, struct nvt_fw_info *info);
