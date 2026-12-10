@@ -64,6 +64,10 @@
 #define NVT_EMIT_SUPPRESSED     2L
 #define NVT_EMIT_PEN_TABLET     3L
 #define SM8550_GSIV_QUP1_SE4    389U /* 0x185 = GIC_SPI 357 + 32 (spi4@0xa90000) */
+#define NVT_LOW_REALTIME_PRIO   16L
+
+DLLIMPORT PVOID NTAPI KeGetCurrentThread(VOID);
+DLLIMPORT LONG  NTAPI KeSetPriorityThread(PVOID Thread, LONG Priority);
 
 #pragma pack(push, 1)
 typedef struct _NVT_HID_CONTACT {
@@ -1229,7 +1233,9 @@ static void nvt_recover_chip(NVT_DEV_EXT *ext, const char *tag) {
         }
     }
 
-    /* Heal QUP1 SE4 GIC_SPI 357 (GSIV 0x185) ONLY if truly disabled or stuck pending with zero ISR progress */
+    /* Heal QUP1 SE4 GIC_SPI 357 (GSIV 0x185) ONLY if truly disabled or if the SE hardware
+     * actually has an asserted unserviced IRQ status bit with zero ISR progress (never on
+     * idle GIC pending state, which otherwise stalls NvtInputThread and spams NTFS logs). */
     SM8550_GIC_SPI_INFO sgi_pre = sgi;
     if (ext->gicd_va && ext->spi_irq_obj &&
         sm8550_gic_spi_info(ext->gicd_va, SM8550_GSIV_QUP1_SE4, &sgi)) {
@@ -1237,15 +1243,26 @@ static void nvt_recover_chip(NVT_DEV_EXT *ext, const char *tag) {
         if (ext->saved_spi_gic_prio == 0U && sgi.en == 1U && sgi.prio > 0U && sgi.prio < 0xF0U)
             ext->saved_spi_gic_prio = sgi.prio;
         BOOLEAN spi_need_heal = (sgi.en == 0U);
-        if (!spi_need_heal && sgi.en == 1U && sgi.pend == 1U && sgi.act == 0U) {
-            ULONG before_spi = __atomic_load_n(&ext->spi_irq_count, __ATOMIC_RELAXED);
-            ws_sleep_ms(1);
-            SM8550_GIC_SPI_INFO sgi2;
-            if (sm8550_gic_spi_info(ext->gicd_va, SM8550_GSIV_QUP1_SE4, &sgi2) &&
-                sgi2.en == 1U && sgi2.pend == 1U && sgi2.act == 0U &&
-                __atomic_load_n(&ext->spi_irq_count, __ATOMIC_RELAXED) == before_spi) {
-                sgi_pre = sgi2;
-                spi_need_heal = TRUE;
+        if (!spi_need_heal && sgi.en == 1U && sgi.pend == 1U && sgi.act == 0U && ext->spi_va) {
+            uint32_t se_stat = mmio_read32(ext->spi_va, SE_GENI_M_IRQ_STATUS) |
+                               mmio_read32(ext->spi_va, SE_GENI_S_IRQ_STATUS) |
+                               mmio_read32(ext->spi_va, SE_DMA_TX_IRQ_STAT) |
+                               mmio_read32(ext->spi_va, SE_DMA_RX_IRQ_STAT);
+            if (se_stat != 0U) {
+                ULONG before_spi = __atomic_load_n(&ext->spi_irq_count, __ATOMIC_RELAXED);
+                ws_sleep_ms(1);
+                SM8550_GIC_SPI_INFO sgi2;
+                uint32_t se_stat2 = mmio_read32(ext->spi_va, SE_GENI_M_IRQ_STATUS) |
+                                    mmio_read32(ext->spi_va, SE_GENI_S_IRQ_STATUS) |
+                                    mmio_read32(ext->spi_va, SE_DMA_TX_IRQ_STAT) |
+                                    mmio_read32(ext->spi_va, SE_DMA_RX_IRQ_STAT);
+                if (se_stat2 != 0U &&
+                    sm8550_gic_spi_info(ext->gicd_va, SM8550_GSIV_QUP1_SE4, &sgi2) &&
+                    sgi2.en == 1U && sgi2.pend == 1U && sgi2.act == 0U &&
+                    __atomic_load_n(&ext->spi_irq_count, __ATOMIC_RELAXED) == before_spi) {
+                    sgi_pre = sgi2;
+                    spi_need_heal = TRUE;
+                }
             }
         }
         if (spi_need_heal) {
@@ -1340,15 +1357,21 @@ static void nvt_recover_chip(NVT_DEV_EXT *ext, const char *tag) {
     }
 
     /* Avoid spamming NTFS (and stalling NvtInputThread) during healthy watchdog ticks;
-     * only log Resume, reloads, heals, stray sweeps, or disabled GIC state. */
-    if (is_wd && !healed_gic && !healed_spi_gic && ok && stray_cnt == 0U && gi.en == 1U) {
+     * also rate-limit repeated spi389-only heals so the 64 KB log cap never blinds diagnostics. */
+    if (is_wd && !healed_gic && ok && stray_cnt == 0U && gi.en == 1U) {
+        if (!healed_spi_gic) {
 #if NVT_VERBOSE_LOG
-        ULONG cnt = ++ext->wd_alive_logs;
-        if (cnt > 2U && (cnt % 64U) != 0U)
-            return;
+            ULONG cnt = ++ext->wd_alive_logs;
+            if (cnt > 2U && (cnt % 64U) != 0U)
+                return;
 #else
-        return;
+            return;
 #endif
+        } else {
+            ULONG scnt = __atomic_load_n(&ext->spi_gic_heal_count, __ATOMIC_RELAXED);
+            if (scnt > 8U && (scnt % 64U) != 0U)
+                return;
+        }
     }
 
     char line[288];
@@ -1390,6 +1413,10 @@ static void nvt_recover_chip(NVT_DEV_EXT *ext, const char *tag) {
         nvt_append_i32(line, &pos, sizeof(line), (int)sgi_pre.pend);
         nvt_append_str(line, &pos, sizeof(line), "/");
         nvt_append_i32(line, &pos, sizeof(line), (int)sgi_pre.act);
+        nvt_append_str(line, &pos, sizeof(line), " spiq=");
+        nvt_append_i32(line, &pos, sizeof(line), (int)__atomic_load_n(&ext->spi_irq_count, __ATOMIC_RELAXED));
+        nvt_append_str(line, &pos, sizeof(line), " miss=");
+        nvt_append_i32(line, &pos, sizeof(line), (int)__atomic_load_n(&ext->spi.missed_irq_count, __ATOMIC_RELAXED));
         nvt_append_str(line, &pos, sizeof(line), " srt=");
         nvt_append_hex32(line, &pos, sizeof(line), (uint32_t)(sgi_pre.irouter & 0xFFFFFFFFULL));
         nvt_append_str(line, &pos, sizeof(line), "->HEALED(rt=");
@@ -1436,7 +1463,8 @@ static VOID NvtUpdatePenScan(NVT_DEV_EXT *ext) {
                 ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "M80p scan mode switch failed\r\n");
             } else {
                 ext->applied_charger_mode = -1; /* Re-assert charger noise mode after stylus switch */
-                __atomic_store_n(&ext->applied_high_response, -1L, __ATOMIC_RELEASE);
+                if (!wanted || __atomic_load_n(&ext->high_response_mode, __ATOMIC_ACQUIRE) != 0L)
+                    __atomic_store_n(&ext->applied_high_response, -1L, __ATOMIC_RELEASE);
                 if (wanted) NvtLogPenMode(&ext->chip);
                 else ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "M80p: finger scan restored\r\n");
             }
@@ -1453,17 +1481,25 @@ static VOID NvtUpdatePenScan(NVT_DEV_EXT *ext) {
         }
     }
     /* Sync unified Touch High-Response mode:
-     *   ON  (1): op_mode=1 (Active continuous 144Hz, eliminates Doze wake latency) + game_mode=1
-     *   OFF (0): op_mode=2 (Standard Doze power-save) + game_mode=0 */
+     *   ON  (1): op_mode=1 (Active continuous scan, eliminates Doze wake latency) + game_mode=1
+     *   OFF (0): op_mode=2 (Standard Doze power-save) + game_mode=0 (FINGER SCAN ONLY!)
+     * CRITICAL: Never send Standard Doze (0x01=0x02) while M80p active stylus scan is ON
+     * or in Pen Tablet mode — forcing Doze on top of M80p scan causes stylus dropouts. */
     LONG want_hr = __atomic_load_n(&ext->high_response_mode, __ATOMIC_ACQUIRE);
     LONG cur_hr = __atomic_load_n(&ext->applied_high_response, __ATOMIC_ACQUIRE);
-    if (want_hr != cur_hr) {
+    int in_pen_scan = (ext->chip.pen_scan == NVT_PEN_ON || dm == NVT_EMIT_PEN_TABLET) ? 1 : 0;
+    if (want_hr == 0L && in_pen_scan) {
+        if (cur_hr == 1L)
+            (void)nvt_set_custom_cmd(&ext->chip, 0x0FU, 0x00U);
+        if (cur_hr != -2L)
+            __atomic_store_n(&ext->applied_high_response, -2L, __ATOMIC_RELEASE);
+    } else if (want_hr != cur_hr) {
         int r1 = nvt_set_custom_cmd(&ext->chip, 0x01U, want_hr ? 0x01U : 0x02U);
         int r2 = (r1 == 0) ? nvt_set_custom_cmd(&ext->chip, 0x0FU, want_hr ? 0x01U : 0x00U) : r1;
         if (r1 == 0 && r2 == 0) {
             __atomic_store_n(&ext->applied_high_response, want_hr, __ATOMIC_RELEASE);
             ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log",
-                         want_hr ? "NT36532E: touch high-response ON (Active 144Hz + GameMode)\r\n"
+                         want_hr ? "NT36532E: touch high-response ON (Active + GameMode)\r\n"
                                  : "NT36532E: touch high-response OFF (Standard Doze)\r\n");
         }
     }
@@ -1512,6 +1548,9 @@ static VOID NvtProcessPending(NVT_DEV_EXT *ext) {
 
 static VOID NTAPI NvtInputThread(PVOID Context) {
     NVT_DEV_EXT *ext = (NVT_DEV_EXT *)Context;
+    /* Run touch/stylus HID delivery at LOW_REALTIME_PRIORITY (16) so game/GPU load
+     * never delays SPI DMA completion wakeups or drops 240Hz stylus frames. */
+    (void)KeSetPriorityThread(KeGetCurrentThread(), NVT_LOW_REALTIME_PRIO);
     while (__atomic_load_n(&ext->stopping, __ATOMIC_ACQUIRE) == 0) {
         /* A disconnected pen can leave the chip completely silent. Retry
          * the range-out until HID supplies a read, even without another IRQ.
@@ -1579,6 +1618,8 @@ static VOID NTAPI NvtWatchdogThread(PVOID Context) {
     interval.QuadPart = -2000000LL; /* 200ms lightweight GIC/TLMM wedge check (idle recovery every 4s) */
     ULONG last_irq = __atomic_load_n(&ext->irq_count, __ATOMIC_RELAXED);
     ULONG last_spi_irq = __atomic_load_n(&ext->spi_irq_count, __ATOMIC_RELAXED);
+    uint32_t last_missed = __atomic_load_n(&ext->spi.missed_irq_count, __ATOMIC_RELAXED);
+    ULONG last_err = __atomic_load_n(&ext->spi_err_count, __ATOMIC_RELAXED);
     ULONG idle_ticks = 0U;
     while (__atomic_load_n(&ext->stopping, __ATOMIC_ACQUIRE) == 0) {
         NTSTATUS wt = KeWaitForSingleObject(&ext->stop_ev, Executive, KernelMode, FALSE, &interval);
@@ -1587,11 +1628,15 @@ static VOID NTAPI NvtWatchdogThread(PVOID Context) {
         if (__atomic_load_n(&ext->in_d3, __ATOMIC_ACQUIRE) || !ext->tlmm_va || !ext->irq_obj) {
             last_irq = __atomic_load_n(&ext->irq_count, __ATOMIC_RELAXED);
             last_spi_irq = __atomic_load_n(&ext->spi_irq_count, __ATOMIC_RELAXED);
+            last_missed = __atomic_load_n(&ext->spi.missed_irq_count, __ATOMIC_RELAXED);
+            last_err = __atomic_load_n(&ext->spi_err_count, __ATOMIC_RELAXED);
             idle_ticks = 0U;
             continue;
         }
         ULONG cur_irq = __atomic_load_n(&ext->irq_count, __ATOMIC_RELAXED);
         ULONG cur_spi_irq = __atomic_load_n(&ext->spi_irq_count, __ATOMIC_RELAXED);
+        uint32_t cur_missed = __atomic_load_n(&ext->spi.missed_irq_count, __ATOMIC_RELAXED);
+        ULONG cur_err = __atomic_load_n(&ext->spi_err_count, __ATOMIC_RELAXED);
         uint32_t icfg = mmio_read32(ext->tlmm_va, TLMM_GPIO_INTR_CFG(SHENG_GPIO_TOUCH_IRQ));
         BOOLEAN irq_disarmed = ((icfg & 0xFFU) != 0x77U);
         uint32_t gic_en = 1U, gic_pend = 0U, gic_act = 0U;
@@ -1603,7 +1648,10 @@ static VOID NTAPI NvtWatchdogThread(PVOID Context) {
         if (!gic_wedged && ext->gicd_va && ext->spi_irq_obj && !ext->spi.poll_only) {
             uint32_t s_en = 1U, s_pend = 0U, s_act = 0U;
             if (sm8550_gic_spi_state(ext->gicd_va, SM8550_GSIV_QUP1_SE4, &s_en, &s_pend, &s_act)) {
-                if (s_en == 0U || (s_en == 1U && s_pend == 1U && s_act == 0U && cur_spi_irq == last_spi_irq))
+                BOOLEAN spi_in_trouble = (__atomic_load_n(&ext->spi.irq_active, __ATOMIC_ACQUIRE) != 0U) ||
+                                         (cur_missed != last_missed) || (cur_err != last_err);
+                if (s_en == 0U || (s_en == 1U && s_pend == 1U && s_act == 0U &&
+                                   cur_spi_irq == last_spi_irq && spi_in_trouble))
                     gic_wedged = TRUE;
             }
         }
@@ -1619,6 +1667,8 @@ static VOID NTAPI NvtWatchdogThread(PVOID Context) {
         }
         last_irq = cur_irq;
         last_spi_irq = cur_spi_irq;
+        last_missed = cur_missed;
+        last_err = cur_err;
     }
     PsTerminateSystemThread(STATUS_SUCCESS);
 }

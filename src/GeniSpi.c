@@ -5,13 +5,15 @@ static uint32_t rd(struct geni_spi *s, uint32_t reg) { return s->se.rd(s->se.ctx
 static void wr(struct geni_spi *s, uint32_t reg, uint32_t v) { s->se.wr(s->se.ctx, reg, v); }
 static void rmw_set(struct geni_spi *s, uint32_t reg, uint32_t bits) { wr(s, reg, rd(s, reg) | bits); }
 
+#define GENI_SE_IRQ_EN_MASK (GENI_IRQ_M | GENI_IRQ_S | GENI_IRQ_DMA_TX | GENI_IRQ_DMA_RX)
+
 static void irq_clear(struct geni_spi *s) {
     wr(s, SE_GSI_EVENT_EN, 0);
     wr(s, SE_GENI_M_IRQ_CLEAR, 0xffffffffu);
     wr(s, SE_GENI_S_IRQ_CLEAR, 0xffffffffu);
     wr(s, SE_DMA_TX_IRQ_CLR, 0xffffffffu);
     wr(s, SE_DMA_RX_IRQ_CLR, 0xffffffffu);
-    wr(s, SE_IRQ_EN, 0xffffffffu);
+    wr(s, SE_IRQ_EN, GENI_SE_IRQ_EN_MASK);
 }
 
 // FIFO words hold fifo_width_bits/8 packed bytes at 8 bits per word.
@@ -111,9 +113,11 @@ int geni_spi_init(struct geni_spi *s) {
     s->last_cs = 0;
     if (!s->poll_limit) s->poll_limit = 1000000;
     if (s->use_dma) {
-        // geni_se_select_dma_mode: drop the FIFO interrupt sources and switch the engine to its DMA master.
+        // geni_se_select_dma_mode: drop the FIFO and UART/I2C IO-edge interrupt sources and switch to DMA master.
         irq_clear(s);
-        wr(s, SE_GENI_M_IRQ_EN, rd(s, SE_GENI_M_IRQ_EN) & ~(GENI_M_CMD_DONE | GENI_M_TX_FIFO_WATERMARK | GENI_M_RX_FIFO_WATERMARK | GENI_M_RX_FIFO_LAST));
+        wr(s, SE_GENI_M_IRQ_EN, rd(s, SE_GENI_M_IRQ_EN) &
+           ~(GENI_M_CMD_DONE | GENI_M_TX_FIFO_WATERMARK | GENI_M_RX_FIFO_WATERMARK |
+             GENI_M_RX_FIFO_LAST | GENI_M_IO_DATA_DEASSERT | GENI_M_IO_DATA_ASSERT));
         wr(s, SE_GENI_DMA_MODE_EN, rd(s, SE_GENI_DMA_MODE_EN) | GENI_DMA_MODE_EN);
     }
     if (s->poll_only == 1) wr(s, SE_IRQ_EN, 0);     // status registers stay pollable; no unhandled interrupt reaches the GIC
@@ -228,8 +232,10 @@ static void recover(struct geni_spi *s) {
     wr(s, SE_GENI_S_IRQ_CLEAR, 0xffffffffu);
     wr(s, SE_DMA_TX_IRQ_CLR, 0xffffffffu);
     wr(s, SE_DMA_RX_IRQ_CLR, 0xffffffffu);
-    if (!s->poll_only)
-        wr(s, SE_IRQ_EN, saved_irq_en ? saved_irq_en : 0xffffffffu);
+    if (!s->poll_only) {
+        uint32_t mask = saved_irq_en & GENI_SE_IRQ_EN_MASK;
+        wr(s, SE_IRQ_EN, mask ? mask : GENI_SE_IRQ_EN_MASK);
+    }
     (void)rd(s, SE_GENI_M_IRQ_STATUS);
 }
 
@@ -385,13 +391,14 @@ static int transfer_dma(struct geni_spi *s, const uint8_t *tx, uint8_t *rx, size
             }
         }
         if (wr_rc != 0) {
-            /* Wire-aware tight IRQ timeout (5ms for <=128B, ~6ms for 2KB pen, ~9ms for 5KB finger)
-             * so a single missed/wedged GIC_SPI 357 never stalls 50ms per SPI transfer (4x200ms=800ms!). */
+            /* Wire-aware IRQ timeout with Windows scheduler/DPC jitter headroom
+             * (15ms for <=128B/2KB pen, ~17ms for 5KB finger): zero added latency on
+             * normal IRQ wake (<0.05..2ms), avoids falsely aborting healthy DMA under game load. */
             unsigned wire_ms = (s->cur_speed_hz >= 1000000U)
                 ? (unsigned)(((uint64_t)len * 8000ULL) / s->cur_speed_hz) + 1U
                 : 10U;
-            unsigned wait_ms = wire_ms + 4U;
-            if (wait_ms < 5U) wait_ms = 5U;
+            unsigned wait_ms = wire_ms + 12U;
+            if (wait_ms < 15U) wait_ms = 15U;
             if (wait_ms > 50U) wait_ms = 50U;
             /* Ignore any stale DPC wakeup from an older transfer by matching irq_done_seq == seq */
             for (unsigned tries = 0U; tries < 4U; tries++) {
