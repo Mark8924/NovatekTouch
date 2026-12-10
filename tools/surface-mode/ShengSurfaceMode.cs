@@ -896,9 +896,9 @@ class ShengSurfaceMode : NativeWindow {
         statusItem = new ToolStripMenuItem("正在检测驱动...") { Enabled = false };
         areaItem = new ToolStripMenuItem("有效区: --") { Enabled = false };
 
-        var postureTitle = new ToolStripMenuItem("系统形态（平板 / 桌面）") { Enabled = false };
+        var postureTitle = new ToolStripMenuItem("系统形态") { Enabled = false };
         postureTitle.Font = new Font(menu.Font, FontStyle.Bold);
-        menuPosture = new ToolStripMenuItem("当前形态: 检测中...");
+        menuPosture = new ToolStripMenuItem("平板 / 桌面: 检测中...");
         string[] postureLabels = new string[] {
             "自动跟随磁吸键盘",
             "锁定桌面模式",
@@ -913,9 +913,12 @@ class ShengSurfaceMode : NativeWindow {
         menuPosture.DropDownItems.Add(new ToolStripSeparator());
         menuPosture.DropDownItems.Add(new ToolStripMenuItem("一键切换（平板 ↔ 桌面）", null, (s, e) => TogglePosture()));
         menuPosture.DropDownItems.Add(new ToolStripMenuItem("修复桌面图标间距", null, (s, e) => FixDesktopIconSpacing(true)));
+
+        var touchTitle = new ToolStripMenuItem("触控屏") { Enabled = false };
+        touchTitle.Font = new Font(menu.Font, FontStyle.Bold);
         itemTouchHighResp = new ToolStripMenuItem("触控高响应模式（144Hz 常驻 + 游戏模式）", null, (s, e) => ToggleTouchHighResp());
 
-        var extTitle = new ToolStripMenuItem("外接屏副屏模式（仅第二屏幕时生效）") { Enabled = false };
+        var extTitle = new ToolStripMenuItem("外接显示器 · 副屏模式（仅第二屏幕时生效）") { Enabled = false };
         extTitle.Font = new Font(menu.Font, FontStyle.Bold);
         itemOff = new ToolStripMenuItem("关闭触控与手写笔", null, (s, e) => SelectMode(0));
         itemTouchpad = new ToolStripMenuItem("触摸板模式", null, (s, e) => SelectMode(1));
@@ -968,6 +971,8 @@ class ShengSurfaceMode : NativeWindow {
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(postureTitle);
         menu.Items.Add(menuPosture);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(touchTitle);
         menu.Items.Add(itemTouchHighResp);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(extTitle);
@@ -1072,7 +1077,7 @@ class ShengSurfaceMode : NativeWindow {
             lastSlateState = cur;
             FixDesktopIconSpacing(false);
         }
-        menuPosture.Text = string.Format("当前: {0}（{1}）", PostureStateLabel(cur), SlatePolicyLabel(lastSlatePolicy));
+        menuPosture.Text = string.Format("平板 / 桌面: {0}（{1}）", PostureStateLabel(cur), SlatePolicyLabel(lastSlatePolicy));
         for (int i = 0; i < 3; i++) {
             if (postureItems[i] != null) postureItems[i].Checked = (lastSlatePolicy == i);
         }
