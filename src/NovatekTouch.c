@@ -49,6 +49,7 @@
 #define NVT_REPORT_ID_EXT_MODE  0x0DU
 #define NVT_REPORT_ID_PEN_ASPECT 0x0EU
 #define NVT_REPORT_ID_PEN_AREA  0x0FU
+#define NVT_REPORT_ID_HIGH_RESP 0x10U
 #define IO_KEYBOARD_INCREMENT   6
 #define NVT_MAX_REPORT_CONTACTS 10U
 #define NVT_PTP_MAX_CONTACTS    5U
@@ -304,7 +305,8 @@ static const uint8_t g_NvtHidReportDesc[] = {
     0x85,NVT_REPORT_ID_BARREL, 0x09,3, 0x75,16, 0x95,1, 0xB1,2,
     0x85,NVT_REPORT_ID_EXT_MODE, 0x09,4, 0x75,16, 0x95,1, 0xB1,2,
     0x85,NVT_REPORT_ID_PEN_ASPECT, 0x09,5, 0x75,16, 0x95,1, 0xB1,2,
-    0x85,NVT_REPORT_ID_PEN_AREA, 0x09,6, 0x75,16, 0x95,1, 0xB1,2, 0xC0
+    0x85,NVT_REPORT_ID_PEN_AREA, 0x09,6, 0x75,16, 0x95,1, 0xB1,2,
+    0x85,NVT_REPORT_ID_HIGH_RESP, 0x09,7, 0x75,16, 0x95,1, 0xB1,2, 0xC0
 };
 
 static const HID_DESCRIPTOR g_NvtHidDesc = {
@@ -370,6 +372,8 @@ typedef struct _NVT_DEV_EXT {
     PVOID          pwr_cb_handle;
     volatile LONG  charger_online;
     LONG           applied_charger_mode;
+    volatile LONG  high_response_mode;
+    volatile LONG  applied_high_response;
     volatile LONG  panel_on;
     volatile LONG  dp_second_only;
     volatile LONG  ext_surface_mode;
@@ -1263,6 +1267,7 @@ static void nvt_recover_chip(NVT_DEV_EXT *ext, const char *tag) {
         (void)nvt_reinit_spi_hw(ext);
         if (nvt_start_scanning(&ext->chip, &ext->fw_info) == 0) {
             ext->applied_charger_mode = -1;
+            __atomic_store_n(&ext->applied_high_response, -1L, __ATOMIC_RELEASE);
             ws_sleep_ms(15);
             ok = (nvt_peek_frame_header(&ext->chip, peek) == 0 && nvt_peek_valid(peek));
             if (ok) res = "scan_ok";
@@ -1272,6 +1277,7 @@ static void nvt_recover_chip(NVT_DEV_EXT *ext, const char *tag) {
             nvt_touch_reset(ext->core);
             if (NT_SUCCESS(nvt_load_firmware(ext))) {
                 ext->applied_charger_mode = -1;
+                __atomic_store_n(&ext->applied_high_response, -1L, __ATOMIC_RELEASE);
                 ok = TRUE;
                 res = "fw_reload_ok";
             } else {
@@ -1430,6 +1436,7 @@ static VOID NvtUpdatePenScan(NVT_DEV_EXT *ext) {
                 ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "M80p scan mode switch failed\r\n");
             } else {
                 ext->applied_charger_mode = -1; /* Re-assert charger noise mode after stylus switch */
+                __atomic_store_n(&ext->applied_high_response, -1L, __ATOMIC_RELEASE);
                 if (wanted) NvtLogPenMode(&ext->chip);
                 else ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", "M80p: finger scan restored\r\n");
             }
@@ -1443,6 +1450,21 @@ static VOID NvtUpdatePenScan(NVT_DEV_EXT *ext) {
             ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log",
                          want_chg ? "NT36532E: charger noise mode ON (0x53)\r\n"
                                   : "NT36532E: charger noise mode OFF (0x51)\r\n");
+        }
+    }
+    /* Sync unified Touch High-Response mode:
+     *   ON  (1): op_mode=1 (Active continuous 144Hz, eliminates Doze wake latency) + game_mode=1
+     *   OFF (0): op_mode=2 (Standard Doze power-save) + game_mode=0 */
+    LONG want_hr = __atomic_load_n(&ext->high_response_mode, __ATOMIC_ACQUIRE);
+    LONG cur_hr = __atomic_load_n(&ext->applied_high_response, __ATOMIC_ACQUIRE);
+    if (want_hr != cur_hr) {
+        int r1 = nvt_set_custom_cmd(&ext->chip, 0x01U, want_hr ? 0x01U : 0x02U);
+        int r2 = (r1 == 0) ? nvt_set_custom_cmd(&ext->chip, 0x0FU, want_hr ? 0x01U : 0x00U) : r1;
+        if (r1 == 0 && r2 == 0) {
+            __atomic_store_n(&ext->applied_high_response, want_hr, __ATOMIC_RELEASE);
+            ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log",
+                         want_hr ? "NT36532E: touch high-response ON (Active 144Hz + GameMode)\r\n"
+                                 : "NT36532E: touch high-response OFF (Standard Doze)\r\n");
         }
     }
 }
@@ -1728,6 +1750,14 @@ static NTSTATUS NvtInternalIoctl(PDEVICE_OBJECT Dev, PIRP Irp) {
                 __atomic_store_n(&ext->pen_area_pct, pct == 0U ? NVT_PEN_AREA_PCT_MAX : pct, __ATOMIC_RELEASE);
                 st = STATUS_SUCCESS; info = 3;
             }
+        } else if (packet->reportId == NVT_REPORT_ID_HIGH_RESP && packet->reportBuffer && packet->reportBufferLen == 3 &&
+                   packet->reportBuffer[1] <= 1U && packet->reportBuffer[2] == 0U) {
+            LONG want_hr = (LONG)packet->reportBuffer[1];
+            LONG prev_hr = __atomic_exchange_n(&ext->high_response_mode, want_hr, __ATOMIC_ACQ_REL);
+            if (prev_hr != want_hr && __atomic_load_n(&ext->stopping, __ATOMIC_ACQUIRE) == 0 && ext->irq_obj) {
+                KeSetEvent(&ext->input_ev, 0, FALSE);
+            }
+            st = STATUS_SUCCESS; info = 3;
         }
     } else if (code == IOCTL_HID_GET_FEATURE && Irp->UserBuffer) {
         HID_XFER_PACKET *packet = (HID_XFER_PACKET *)Irp->UserBuffer;
@@ -1788,6 +1818,14 @@ static NTSTATUS NvtInternalIoctl(PDEVICE_OBJECT Dev, PIRP Irp) {
             packet->reportBuffer[0] = NVT_REPORT_ID_PEN_AREA;
             packet->reportBuffer[1] = (uint8_t)(pct & 0xFFU);
             packet->reportBuffer[2] = (uint8_t)(pct >> 8);
+            st = STATUS_SUCCESS; info = 3U;
+        } else if (packet->reportId == NVT_REPORT_ID_HIGH_RESP &&
+                   packet->reportBuffer && packet->reportBufferLen >= 3U) {
+            LONG want_hr = __atomic_load_n(&ext->high_response_mode, __ATOMIC_ACQUIRE);
+            LONG app_hr = __atomic_load_n(&ext->applied_high_response, __ATOMIC_ACQUIRE);
+            packet->reportBuffer[0] = NVT_REPORT_ID_HIGH_RESP;
+            packet->reportBuffer[1] = (uint8_t)(want_hr ? 1U : 0U);
+            packet->reportBuffer[2] = (uint8_t)(app_hr == 1L ? 1U : 0U);
             st = STATUS_SUCCESS; info = 3U;
         }
     } else if (code == IOCTL_HID_READ_REPORT) {
@@ -2013,6 +2051,8 @@ static NTSTATUS NvtStart(PDEVICE_OBJECT Dev, PDEVICE_OBJECT Pdo, NVT_DEV_EXT *ex
         __atomic_store_n(&ext->pen_area_pct, NVT_PEN_AREA_PCT_MAX, __ATOMIC_RELEASE);
         __atomic_store_n(&ext->charger_online, -1L, __ATOMIC_RELEASE);
         ext->applied_charger_mode = -1L;
+        __atomic_store_n(&ext->high_response_mode, 0L, __ATOMIC_RELEASE);
+        __atomic_store_n(&ext->applied_high_response, 0L, __ATOMIC_RELEASE);
         __atomic_store_n(&ext->desired_emit_mode, NVT_EMIT_TOUCHSCREEN, __ATOMIC_RELEASE);
         ext->active_emit_mode = NVT_EMIT_TOUCHSCREEN;
         (void)PoRegisterPowerSettingCallback(Dev, g_GuidAcDcPowerSource, NvtPowerSourceCallback, ext, &ext->pwr_cb_handle);

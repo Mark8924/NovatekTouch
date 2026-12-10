@@ -44,10 +44,13 @@ From the root of `NovatekTouch` in Windows PowerShell:
 .\out\ShengSurfaceMode.exe --posture tablet
 .\out\ShengSurfaceMode.exe --posture toggle
 .\out\ShengSurfaceMode.exe --fix-icons
+.\out\ShengSurfaceMode.exe --touch-high on
+.\out\ShengSurfaceMode.exe --touch-high off
 ```
 
 ## Unified Hardware Assistant Features
 
 In addition to Second-screen-only Touchpad / Pen Tablet mode and Focus Pen side buttons, `ShengSurfaceMode` (**小米平板 6S Pro 硬件助手**) integrates:
 - **Tablet / Desktop Posture Switch (`PNP0C60` + `NanosicKeyboard` `SlatePolicy`)**: Switch between **自动跟随磁吸键盘 (`auto`)**, **锁定桌面模式 (`desktop`)**, and **锁定平板模式 (`tablet`)** from the same tray menu, with automatic Windows 11 desktop icon spacing (`-1128`) repair.
+- **Touch High-Response Mode (`NovatekTouch` `Col06` Feature `0x10`)**: Single toggle switching NT36532E between Standard Doze power-save (`op_mode=2, game_mode=0`) and continuous Active 144 Hz + GameMode (`op_mode=1, game_mode=1`) to eliminate idle Doze first-touch wake latency.
 - **WN8030 Keyboard Backlight (`NanosicKeyboard` `v2.6.7+`)**: Controls vendor HID collection `UsagePage=0xFF56 / Usage=0x01` (Feature Report `0x1F`) with presets (`0% / 20% / 40% / 70% / 100%`) plus `±10%` stepping, remembering your preferred brightness across reboots and magnetic keyboard re-attachments.

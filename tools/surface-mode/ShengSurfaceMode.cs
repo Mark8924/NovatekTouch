@@ -23,6 +23,7 @@ class ShengSurfaceMode : NativeWindow {
     const string RegKbdBacklight = "KeyboardBacklight";
     const string RegKbdBacklightOn = "KeyboardBacklightOn";
     const string RegSlatePolicy = "SlatePolicy";
+    const string RegTouchHighResp = "TouchHighResponse";
     const string DriverSlateRegPath = @"SYSTEM\CurrentControlSet\Services\NanosicKeyboard\Parameters";
     const string PriorityControlRegPath = @"SYSTEM\CurrentControlSet\Control\PriorityControl";
     const string LegacyTabletSwitchRegPath = @"Software\ShengTabletSwitch";
@@ -42,6 +43,7 @@ class ShengSurfaceMode : NativeWindow {
     const byte ReportIdExtMode = 0x0D;
     const byte ReportIdPenAspect = 0x0E;
     const byte ReportIdPenArea = 0x0F;
+    const byte ReportIdTouchHighResp = 0x10;
     const byte ReportIdKbdBacklight = 0x1F;
     const ushort NanosicVendorId = 0x15D9;
     const ushort NanosicProductId = 0x00A3;
@@ -605,6 +607,50 @@ class ShengSurfaceMode : NativeWindow {
         } catch {}
     }
 
+    static bool LoadSavedTouchHighResp() {
+        try {
+            using (var k = Registry.CurrentUser.OpenSubKey(RegPath)) {
+                if (k != null) {
+                    object v = k.GetValue(RegTouchHighResp);
+                    if (v is int) return ((int)v) != 0;
+                }
+            }
+        } catch {}
+        return false;
+    }
+
+    static void SaveTouchHighResp(bool enabled) {
+        try {
+            using (var k = Registry.CurrentUser.CreateSubKey(RegPath)) {
+                if (k != null) k.SetValue(RegTouchHighResp, enabled ? 1 : 0, RegistryValueKind.DWord);
+            }
+        } catch {}
+    }
+
+    static bool PushTouchHighRespToDriver(bool enabled) {
+        string path = FindCol06Path();
+        if (path == null) return false;
+        using (var h = CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
+            if (h.IsInvalid) return false;
+            byte[] feat = new byte[] { ReportIdTouchHighResp, (byte)(enabled ? 1 : 0), 0 };
+            return HidD_SetFeature(h, feat, 3);
+        }
+    }
+
+    static bool ReadTouchHighRespFromDriver(out bool wanted, out bool applied) {
+        wanted = false; applied = false;
+        string path = FindCol06Path();
+        if (path == null) return false;
+        using (var h = CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
+            if (h.IsInvalid) return false;
+            byte[] feat = new byte[] { ReportIdTouchHighResp, 0, 0 };
+            if (!HidD_GetFeature(h, feat, 3)) return false;
+            wanted = feat[1] != 0;
+            applied = feat[2] != 0;
+            return true;
+        }
+    }
+
     static int LoadPenButtonAction(string valueName, int fallback) {
         try {
             using (var k = Registry.CurrentUser.OpenSubKey(RegPath)) {
@@ -689,9 +735,11 @@ class ShengSurfaceMode : NativeWindow {
             if (h.IsInvalid) return false;
             byte[] aspect = new byte[] { ReportIdPenAspect, (byte)(ratioQ12 & 0xFF), (byte)(ratioQ12 >> 8) };
             byte[] area = new byte[] { ReportIdPenArea, (byte)(areaPct & 0xFF), (byte)(areaPct >> 8) };
+            byte[] highResp = new byte[] { ReportIdTouchHighResp, (byte)(LoadSavedTouchHighResp() ? 1 : 0), 0 };
             byte[] mode = new byte[] { ReportIdExtMode, (byte)extMode, 0 };
             if (!HidD_SetFeature(h, aspect, 3)) return false;
             HidD_SetFeature(h, area, 3); // Tolerate older driver builds without 0x0F
+            HidD_SetFeature(h, highResp, 3); // Tolerate older driver builds without 0x10
             if (!HidD_SetFeature(h, mode, 3)) return false;
             byte[] qMode = new byte[] { ReportIdExtMode, 0, 0 };
             if (HidD_GetFeature(h, qMode, 3)) activeFlags = qMode[2];
@@ -805,6 +853,7 @@ class ShengSurfaceMode : NativeWindow {
     readonly ToolStripMenuItem[] kbdItems = new ToolStripMenuItem[5];
     readonly ToolStripMenuItem menuPosture;
     readonly ToolStripMenuItem[] postureItems = new ToolStripMenuItem[3];
+    readonly ToolStripMenuItem itemTouchHighResp;
     readonly System.Windows.Forms.Timer syncTimer;
     int currentMode;
     int currentAreaPct;
@@ -864,6 +913,7 @@ class ShengSurfaceMode : NativeWindow {
         menuPosture.DropDownItems.Add(new ToolStripSeparator());
         menuPosture.DropDownItems.Add(new ToolStripMenuItem("一键切换（平板 ↔ 桌面）", null, (s, e) => TogglePosture()));
         menuPosture.DropDownItems.Add(new ToolStripMenuItem("修复桌面图标间距", null, (s, e) => FixDesktopIconSpacing(true)));
+        itemTouchHighResp = new ToolStripMenuItem("触控高响应模式（144Hz 常驻 + 游戏模式）", null, (s, e) => ToggleTouchHighResp());
 
         var extTitle = new ToolStripMenuItem("外接屏副屏模式（仅第二屏幕时生效）") { Enabled = false };
         extTitle.Font = new Font(menu.Font, FontStyle.Bold);
@@ -918,6 +968,7 @@ class ShengSurfaceMode : NativeWindow {
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(postureTitle);
         menu.Items.Add(menuPosture);
+        menu.Items.Add(itemTouchHighResp);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(extTitle);
         menu.Items.Add(itemOff);
@@ -1002,6 +1053,13 @@ class ShengSurfaceMode : NativeWindow {
         int cur = ReadConvertibleSlateMode();
         int nextPolicy = (cur == 0) ? PolicyDesktop : PolicyTablet;
         SelectSlatePolicy(nextPolicy);
+    }
+
+    void ToggleTouchHighResp() {
+        bool next = !LoadSavedTouchHighResp();
+        SaveTouchHighResp(next);
+        PushTouchHighRespToDriver(next);
+        itemTouchHighResp.Checked = next;
     }
 
     void SyncPostureMenu(bool enforcePolicy) {
@@ -1102,6 +1160,7 @@ class ShengSurfaceMode : NativeWindow {
         itemOff.Checked = (currentMode == 0);
         itemTouchpad.Checked = (currentMode == 1);
         itemPen.Checked = (currentMode == 2);
+        itemTouchHighResp.Checked = LoadSavedTouchHighResp();
         menuPenArea.Text = string.Format("数位板有效区域: {0}%", currentAreaPct);
         for (int i = 0; i < AreaPresets.Length; i++) {
             if (areaItems[i] != null) areaItems[i].Checked = (currentAreaPct == AreaPresets[i]);
@@ -1196,14 +1255,48 @@ class ShengSurfaceMode : NativeWindow {
                 : "detached";
             int slate = ReadConvertibleSlateMode();
             int pol = LoadSavedSlatePolicy();
-            Console.WriteLine("savedMode={0} ({1}) driverExtMode={2} ({3}) activeEmit={4} ({5}) panelOn={6} dpSecondOnly={7} display={8}x{9} aspectQ12={10} activeMm={11:F1}x{12:F1} penAreaPct={13}% ({14:F1}x{15:F1}mm) penMiddle={16} ({17}) penLower={18} ({19}) kbdBacklight={20} (saved={21}) posture={22} slatePolicy={23}",
+            bool hrWanted, hrApplied;
+            bool hasHr = ReadTouchHighRespFromDriver(out hrWanted, out hrApplied);
+            string hrStr = hasHr ? ((hrWanted ? "on" : "off") + (hrApplied == hrWanted ? "" : "(pending)")) : "unsupported";
+            Console.WriteLine("savedMode={0} ({1}) driverExtMode={2} ({3}) activeEmit={4} ({5}) panelOn={6} dpSecondOnly={7} display={8}x{9} aspectQ12={10} activeMm={11:F1}x{12:F1} penAreaPct={13}% ({14:F1}x{15:F1}mm) penMiddle={16} ({17}) penLower={18} ({19}) kbdBacklight={20} (saved={21}) posture={22} slatePolicy={23} touchHighResp={24}",
                 saved, ModeLabel(saved), drvMode, ModeLabel(drvMode),
                 flags & 0x0F, EmitModeLabel(flags & 0x0F),
                 (flags & 0x10) != 0 ? 1 : 0, (flags & 0x20) != 0 ? 1 : 0,
                 w, h, q12, wMm, hMm, areaPct, wMm * areaPct / 100.0, hMm * areaPct / 100.0,
                 mid, PenActionLabel(mid), low, PenActionLabel(low),
                 kbdStr, savedKbd >= 0 ? (savedKbd + "%") : "default",
-                slate == 0 ? "tablet" : "desktop", SlatePolicyArgName(pol));
+                slate == 0 ? "tablet" : "desktop", SlatePolicyArgName(pol), hrStr);
+            return 0;
+        }
+        if (args.Length >= 1 && args[0].Equals("--touch-high", StringComparison.OrdinalIgnoreCase)) {
+            bool wHr, aHr;
+            bool hasHr = ReadTouchHighRespFromDriver(out wHr, out aHr);
+            if (args.Length == 1 || args[1].Equals("status", StringComparison.OrdinalIgnoreCase)) {
+                Console.WriteLine("touchHighResp={0} applied={1} saved={2}",
+                    hasHr ? (wHr ? "on" : "off") : "unsupported",
+                    hasHr ? (aHr ? "1" : "0") : "0",
+                    LoadSavedTouchHighResp() ? "on" : "off");
+                return hasHr ? 0 : 1;
+            }
+            string raw = args[1].Trim().ToLowerInvariant();
+            bool target;
+            if (raw == "1" || raw == "on" || raw == "enable" || raw == "true") target = true;
+            else if (raw == "0" || raw == "off" || raw == "disable" || raw == "false") target = false;
+            else if (raw == "toggle") target = !(hasHr ? wHr : LoadSavedTouchHighResp());
+            else {
+                Console.Error.WriteLine("Usage: ShengSurfaceMode.exe --touch-high on|off|toggle|status");
+                return 2;
+            }
+            SaveTouchHighResp(target);
+            bool pushed = PushTouchHighRespToDriver(target);
+            Thread.Sleep(150);
+            ReadTouchHighRespFromDriver(out wHr, out aHr);
+            PostMessage(new IntPtr(0xFFFF), WmSyncMsg, IntPtr.Zero, IntPtr.Zero);
+            if (!pushed) {
+                Console.Error.WriteLine("Saved touchHighResp={0}, but NovatekTouch COL06 did not accept feature 0x10.", target ? "on" : "off");
+                return 3;
+            }
+            Console.WriteLine("Touch high-response set: {0} (applied={1})", target ? "on" : "off", aHr ? 1 : 0);
             return 0;
         }
         if (args.Length >= 1 && args[0].Equals("--fix-icons", StringComparison.OrdinalIgnoreCase)) {
