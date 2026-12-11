@@ -50,7 +50,9 @@ class ShengSurfaceMode : NativeWindow {
     const ushort NanosicBacklightUsagePage = 0xFF56;
     const ushort NanosicBacklightUsage = 0x01;
     const int WmDeviceChange = 0x0219;
+    const int WmDpiChanged = 0x02E0;
     const int DbtDevNodesChanged = 0x0007;
+    const int SmCxSmIcon = 49;
     const double PanelWidthMm = 263.5;
     const double PanelHeightMm = 175.7;
     const int PanelRatioQ12 = 6144; // (30480 * 4096) / 20320
@@ -150,8 +152,20 @@ class ShengSurfaceMode : NativeWindow {
     static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
     [DllImport("user32.dll")]
     static extern bool InvalidateRect(IntPtr hWnd, IntPtr lpRect, bool bErase);
+    [StructLayout(LayoutKind.Sequential)]
+    struct POINT_API {
+        public int X;
+        public int Y;
+    }
+
     [DllImport("user32.dll")]
     static extern uint GetDpiForSystem();
+    [DllImport("user32.dll")]
+    static extern int GetSystemMetricsForDpi(int nIndex, uint dpi);
+    [DllImport("user32.dll")]
+    static extern IntPtr MonitorFromPoint(POINT_API pt, uint dwFlags);
+    [DllImport("shcore.dll")]
+    static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
     [DllImport("shell32.dll")]
     static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
     [DllImport("hid.dll", SetLastError = true)]
@@ -462,12 +476,26 @@ class ShengSurfaceMode : NativeWindow {
         }
     }
 
-    static int GetTargetIconPx() {
-        uint dpi = 96;
+    static uint QueryLiveDpi(Point screenPt) {
+        try {
+            var pt = new POINT_API { X = screenPt.X, Y = screenPt.Y };
+            IntPtr hmon = MonitorFromPoint(pt, 1u); // MONITOR_DEFAULTTOPRIMARY
+            if (hmon != IntPtr.Zero) {
+                uint dx, dy;
+                if (GetDpiForMonitor(hmon, 0, out dx, out dy) == 0 && dy >= 96 && dy <= 480) {
+                    return dy;
+                }
+            }
+        } catch {}
         try {
             uint d = GetDpiForSystem();
-            if (d >= 96 && d <= 480) dpi = d;
+            if (d >= 96 && d <= 480) return d;
         } catch {}
+        return 96u;
+    }
+
+    static int GetTargetIconPx() {
+        uint dpi = QueryLiveDpi(new Point(0, 0));
         return (int)((75L * dpi + 48L) / 96L);
     }
 
@@ -785,11 +813,14 @@ class ShengSurfaceMode : NativeWindow {
         }
     }
 
-    static Icon BuildTrayIcon(int mode) {
+    static Icon BuildTrayIcon(int mode, uint dpi) {
         Color accent = mode == 2 ? Color.FromArgb(16, 185, 129)
                      : mode == 1 ? Color.FromArgb(56, 189, 248)
                                  : Color.FromArgb(148, 163, 184);
-        int sz = Math.Max(32, Math.Max(SystemInformation.SmallIconSize.Width, SystemInformation.SmallIconSize.Height));
+        int sm = 0;
+        try { sm = GetSystemMetricsForDpi(SmCxSmIcon, dpi); } catch {}
+        if (sm < 16) sm = Math.Max(SystemInformation.SmallIconSize.Width, SystemInformation.SmallIconSize.Height);
+        int sz = Math.Max(32, sm);
         float s = sz / 32.0f;
         using (var bmp = new Bitmap(sz, sz))
         using (var g = Graphics.FromImage(bmp)) {
@@ -854,7 +885,11 @@ class ShengSurfaceMode : NativeWindow {
     readonly ToolStripMenuItem menuPosture;
     readonly ToolStripMenuItem[] postureItems = new ToolStripMenuItem[3];
     readonly ToolStripMenuItem itemTouchHighResp;
+    readonly ToolStripMenuItem[] boldHeaders;
     readonly System.Windows.Forms.Timer syncTimer;
+    uint lastMenuDpi;
+    Font menuRegularFont;
+    Font menuBoldFont;
     int currentMode;
     int currentAreaPct;
     bool lastKbdPresent;
@@ -890,14 +925,11 @@ class ShengSurfaceMode : NativeWindow {
         currentAreaPct = LoadSavedAreaPct();
 
         menu = new ContextMenuStrip();
-        menu.Font = SystemFonts.MessageBoxFont;
         var title = new ToolStripMenuItem("小米平板 6S Pro 硬件助手") { Enabled = false };
-        title.Font = new Font(menu.Font, FontStyle.Bold);
         statusItem = new ToolStripMenuItem("正在检测驱动...") { Enabled = false };
         areaItem = new ToolStripMenuItem("有效区: --") { Enabled = false };
 
         var postureTitle = new ToolStripMenuItem("系统形态") { Enabled = false };
-        postureTitle.Font = new Font(menu.Font, FontStyle.Bold);
         menuPosture = new ToolStripMenuItem("平板 / 桌面: 检测中...");
         string[] postureLabels = new string[] {
             "自动跟随磁吸键盘",
@@ -915,11 +947,9 @@ class ShengSurfaceMode : NativeWindow {
         menuPosture.DropDownItems.Add(new ToolStripMenuItem("修复桌面图标间距", null, (s, e) => FixDesktopIconSpacing(true)));
 
         var touchTitle = new ToolStripMenuItem("触控屏") { Enabled = false };
-        touchTitle.Font = new Font(menu.Font, FontStyle.Bold);
         itemTouchHighResp = new ToolStripMenuItem("触控高响应（防休眠常驻，减少首触延迟）", null, (s, e) => ToggleTouchHighResp());
 
         var extTitle = new ToolStripMenuItem("外接显示器 · 副屏模式（仅第二屏幕时生效）") { Enabled = false };
-        extTitle.Font = new Font(menu.Font, FontStyle.Bold);
         itemOff = new ToolStripMenuItem("关闭触控与手写笔", null, (s, e) => SelectMode(0));
         itemTouchpad = new ToolStripMenuItem("触摸板模式", null, (s, e) => SelectMode(1));
         itemPen = new ToolStripMenuItem("数位板模式（防误触 + 等比映射）", null, (s, e) => SelectMode(2));
@@ -938,14 +968,12 @@ class ShengSurfaceMode : NativeWindow {
             menuPenArea.DropDownItems.Add(it);
         }
         var penTitle = new ToolStripMenuItem("手写笔侧键") { Enabled = false };
-        penTitle.Font = new Font(menu.Font, FontStyle.Bold);
         menuPenMiddle = BuildPenButtonSubmenu("中键（上侧键）", midItems, a => SelectPenButton(RegPenMiddle, a));
         menuPenLower = BuildPenButtonSubmenu("下键（近笔尖）", lowItems, a => SelectPenButton(RegPenLower, a));
         var itemPenSettings = new ToolStripMenuItem("打开 Windows 笔设置...", null, (s, e) => {
             try { System.Diagnostics.Process.Start("ms-settings:pen"); } catch {}
         });
         var kbdTitle = new ToolStripMenuItem("磁吸键盘") { Enabled = false };
-        kbdTitle.Font = new Font(menu.Font, FontStyle.Bold);
         menuKbdBacklight = new ToolStripMenuItem("键盘背光: 检测中...");
         string[] kbdLabels = new string[] {
             "关闭 (0%)",
@@ -965,6 +993,7 @@ class ShengSurfaceMode : NativeWindow {
         menuKbdBacklight.DropDownItems.Add(new ToolStripMenuItem("调暗 (-10%)", null, (s, e) => AdjustKbdBacklight(-10)));
         var itemExit = new ToolStripMenuItem("退出", null, (s, e) => Application.Exit());
 
+        boldHeaders = new ToolStripMenuItem[] { title, postureTitle, touchTitle, extTitle, penTitle, kbdTitle };
         menu.Items.Add(title);
         menu.Items.Add(statusItem);
         menu.Items.Add(areaItem);
@@ -991,7 +1020,10 @@ class ShengSurfaceMode : NativeWindow {
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(itemExit);
 
-        currentIcon = BuildTrayIcon(currentMode);
+        ApplyMenuDpi(Cursor.Position, true);
+        menu.Opening += (s, e) => ApplyMenuDpi(Cursor.Position, true);
+
+        currentIcon = BuildTrayIcon(currentMode, lastMenuDpi);
         tray = new NotifyIcon {
             Icon = currentIcon,
             Visible = true,
@@ -1001,6 +1033,7 @@ class ShengSurfaceMode : NativeWindow {
         tray.MouseUp += (s, e) => {
             if (e.Button == MouseButtons.Left) {
                 SyncWithDriver();
+                ApplyMenuDpi(Cursor.Position, true);
                 SetForegroundWindow(Handle);
                 menu.Show(Cursor.Position);
             }
@@ -1012,6 +1045,63 @@ class ShengSurfaceMode : NativeWindow {
         syncTimer.Start();
 
         SyncWithDriver();
+    }
+
+    static void ApplyDropDownFont(ToolStripMenuItem parent, Font font, int imgPx) {
+        if (parent == null || parent.DropDown == null) return;
+        parent.DropDown.Font = font;
+        parent.DropDown.ImageScalingSize = new Size(imgPx, imgPx);
+        foreach (ToolStripItem sub in parent.DropDownItems) {
+            sub.Font = font;
+        }
+        parent.DropDown.AutoSize = false;
+        parent.DropDown.AutoSize = true;
+        parent.DropDown.PerformLayout();
+    }
+
+    void ApplyMenuDpi(Point anchorPt, bool forceLayout) {
+        uint dpi = QueryLiveDpi(anchorPt);
+        bool dpiChanged = (dpi != lastMenuDpi || menuRegularFont == null || menuBoldFont == null);
+        if (!dpiChanged && !forceLayout) return;
+        if (dpiChanged) {
+            lastMenuDpi = dpi;
+            // Use GraphicsUnit.Pixel so .NET Framework 4.x WinForms never gets stuck on
+            // process-startup LOGPIXELSY after switching 3K (200%) -> 1080p (125%) -> 3K (200%).
+            float px = (float)Math.Round(9.0 * dpi / 72.0);
+            if (px < 11f) px = 11f;
+            string family = SystemFonts.MessageBoxFont.FontFamily.Name;
+            Font oldReg = menuRegularFont;
+            Font oldBold = menuBoldFont;
+            menuRegularFont = new Font(family, px, FontStyle.Regular, GraphicsUnit.Pixel);
+            menuBoldFont = new Font(family, px, FontStyle.Bold, GraphicsUnit.Pixel);
+            int imgPx = Math.Max(16, (int)Math.Round(16.0 * dpi / 96.0));
+            menu.SuspendLayout();
+            menu.ImageScalingSize = new Size(imgPx, imgPx);
+            menu.Font = menuRegularFont;
+            foreach (ToolStripItem item in menu.Items) {
+                item.Font = menuRegularFont;
+            }
+            if (boldHeaders != null) {
+                foreach (ToolStripMenuItem h in boldHeaders) {
+                    if (h != null) h.Font = menuBoldFont;
+                }
+            }
+            ApplyDropDownFont(menuPosture, menuRegularFont, imgPx);
+            ApplyDropDownFont(menuPenArea, menuRegularFont, imgPx);
+            ApplyDropDownFont(menuPenMiddle, menuRegularFont, imgPx);
+            ApplyDropDownFont(menuPenLower, menuRegularFont, imgPx);
+            ApplyDropDownFont(menuKbdBacklight, menuRegularFont, imgPx);
+            menu.AutoSize = false;
+            menu.AutoSize = true;
+            menu.ResumeLayout(true);
+            menu.PerformLayout();
+            if (oldReg != null) oldReg.Dispose();
+            if (oldBold != null) oldBold.Dispose();
+        } else {
+            menu.AutoSize = false;
+            menu.AutoSize = true;
+            menu.PerformLayout();
+        }
     }
 
     void OnDisplayChanged(object sender, EventArgs e) {
@@ -1171,7 +1261,8 @@ class ShengSurfaceMode : NativeWindow {
             if (areaItems[i] != null) areaItems[i].Checked = (currentAreaPct == AreaPresets[i]);
         }
 
-        Icon nextIcon = BuildTrayIcon(currentMode);
+        ApplyMenuDpi(Cursor.Position, false);
+        Icon nextIcon = BuildTrayIcon(currentMode, lastMenuDpi);
         tray.Icon = nextIcon;
         if (currentIcon != null) currentIcon.Dispose();
         currentIcon = nextIcon;
@@ -1203,8 +1294,12 @@ class ShengSurfaceMode : NativeWindow {
 
     protected override void WndProc(ref Message m) {
         if (m.Msg == (int)WmSyncMsg) {
+            ApplyMenuDpi(Cursor.Position, true);
             SyncWithDriver();
             return;
+        }
+        if (m.Msg == WmDpiChanged) {
+            ApplyMenuDpi(Cursor.Position, true);
         }
         if (m.Msg == WmDeviceChange && m.WParam == (IntPtr)DbtDevNodesChanged) {
             int now = Environment.TickCount;
@@ -1224,6 +1319,8 @@ class ShengSurfaceMode : NativeWindow {
         tray.Visible = false;
         tray.Dispose();
         if (currentIcon != null) currentIcon.Dispose();
+        if (menuRegularFont != null) menuRegularFont.Dispose();
+        if (menuBoldFont != null) menuBoldFont.Dispose();
         DestroyHandle();
     }
 
