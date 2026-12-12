@@ -16,6 +16,8 @@ public sealed partial class GraphicsCompatPage : Page
     static readonly CompatMode[] Modes = [CompatMode.Auto, CompatMode.DxvkDx9, CompatMode.DxvkDx8, CompatMode.CncDdraw];
     readonly List<GameCompatEntry> games = CompatManager.LoadEntries();
     readonly App app = App.Instance;
+    bool driverBusy;
+    bool accelBusy;
 
     public GraphicsCompatPage()
     {
@@ -31,8 +33,8 @@ public sealed partial class GraphicsCompatPage : Page
         bool found = !string.IsNullOrEmpty(state.AdapterKeyPath);
         Engine.Text = found ? $"{state.AdapterDesc}    {(state.IsNativeFreedrenoActive ? "原生 Freedreno" : "Zink 转译")}\n" +
             $"64 位    {state.CurrentOgl64}\n32 位    {state.CurrentOgl32}" : "未检测到 Adreno 740 驱动";
-        Zink.IsEnabled = found;
-        Freedreno.IsEnabled = found && state.HasNativeFreedreno64;
+        Zink.IsEnabled = found && !driverBusy;
+        Freedreno.IsEnabled = found && state.HasNativeFreedreno64 && !driverBusy;
         Pack.Text = CompatManager.GetCompatPackVersion();
     }
 
@@ -41,7 +43,12 @@ public sealed partial class GraphicsCompatPage : Page
 
     async void Switch(bool native)
     {
-        Drivers.IsEnabled = false;
+        if (driverBusy) return;
+        driverBusy = true;
+        Zink.IsEnabled = false;
+        Freedreno.IsEnabled = false;
+        Drivers.IsHitTestVisible = false;
+        Drivers.Opacity = 0.6;
         DriverStatus.Text = "正在重载显示驱动";
         try
         {
@@ -59,7 +66,14 @@ public sealed partial class GraphicsCompatPage : Page
             DriverStatus.Text = error ?? "已更新引擎设置，请重新打开应用";
         }
         catch (Exception ex) { DriverStatus.Text = "未完成切换 " + ex.Message; }
-        finally { Drivers.IsEnabled = true; app.Refresh(); }
+        finally
+        {
+            driverBusy = false;
+            Drivers.IsHitTestVisible = true;
+            Drivers.Opacity = 1.0;
+            UpdateDriver();
+            app.Refresh();
+        }
     }
 
     async Task<bool> Confirm(string title, string message, string yes)
@@ -71,11 +85,18 @@ public sealed partial class GraphicsCompatPage : Page
 
     async Task Run(Func<Task> action)
     {
-        if (!Accelerator.IsEnabled) return;
-        Accelerator.IsEnabled = false;
+        if (accelBusy) return;
+        accelBusy = true;
+        Accelerator.IsHitTestVisible = false;
+        Accelerator.Opacity = 0.7;
         try { await action(); }
         catch (Exception ex) { Status.Text = ex.Message; }
-        finally { Accelerator.IsEnabled = true; }
+        finally
+        {
+            accelBusy = false;
+            Accelerator.IsHitTestVisible = true;
+            Accelerator.Opacity = 1.0;
+        }
     }
 
     static Border Badge(string text, bool warning = false) => new()
