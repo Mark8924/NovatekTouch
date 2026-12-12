@@ -188,6 +188,10 @@ class ShengSurfaceMode : NativeWindow {
     static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")]
     static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    const int SwShowNormal = 1;
+    const int SwRestore = 9;
     [DllImport("user32.dll", SetLastError = true)]
     static extern bool DestroyIcon(IntPtr hIcon);
     [DllImport("user32.dll")]
@@ -1236,21 +1240,42 @@ class ShengSurfaceMode : NativeWindow {
     }
 
     void OpenAudioEqWindow() {
-        if (eqForm != null && !eqForm.IsDisposed) {
-            if (eqForm.WindowState == FormWindowState.Minimized) {
-                eqForm.WindowState = FormWindowState.Normal;
+        try {
+            if (eqForm != null && !eqForm.IsDisposed) {
+                if (eqForm.WindowState == FormWindowState.Minimized) {
+                    ShowWindow(eqForm.Handle, SwRestore);
+                    eqForm.WindowState = FormWindowState.Normal;
+                } else {
+                    ShowWindow(eqForm.Handle, SwShowNormal);
+                }
+                eqForm.TopMost = true;
+                eqForm.TopMost = false;
+                eqForm.BringToFront();
+                SetForegroundWindow(eqForm.Handle);
+                eqForm.Activate();
+                return;
             }
+            uint dpi = QueryLiveDpi(Cursor.Position);
+            eqForm = new ShengAudioEq.AudioEqForm(dpi);
+            eqForm.ProfileApplied += p => SyncAudioEqMenu();
+            eqForm.FormClosed += (s, e) => { eqForm = null; SyncAudioEqMenu(); };
+            // Scheduled task launches via Run-PenTask.vbs with wShowWindow=SW_HIDE, which can swallow
+            // the process's first Form.Show(); force explicit SW_SHOWNORMAL + foreground activation.
+            eqForm.Show();
+            ShowWindow(eqForm.Handle, SwShowNormal);
+            eqForm.TopMost = true;
+            eqForm.TopMost = false;
             eqForm.BringToFront();
+            SetForegroundWindow(eqForm.Handle);
             eqForm.Activate();
-            return;
+        } catch (Exception ex) {
+            try {
+                System.IO.Directory.CreateDirectory(@"C:\WinSheng\logs");
+                System.IO.File.AppendAllText(@"C:\WinSheng\logs\eq_ui.log",
+                    DateTime.Now.ToString("s") + " " + ex.ToString() + Environment.NewLine);
+            } catch {}
+            MessageBox.Show("无法打开调音台: " + ex.Message, "小米平板 6S Pro 硬件助手", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
-        uint dpi = QueryLiveDpi(Cursor.Position);
-        eqForm = new ShengAudioEq.AudioEqForm(dpi);
-        eqForm.ProfileApplied += p => SyncAudioEqMenu();
-        eqForm.FormClosed += (s, e) => { eqForm = null; SyncAudioEqMenu(); };
-        eqForm.Show();
-        eqForm.BringToFront();
-        eqForm.Activate();
     }
 
     void SyncAudioEqMenu() {
