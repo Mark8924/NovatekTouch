@@ -1,0 +1,77 @@
+<Page x:Class="ShengControlCenter.AudioEqPage"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+ <ScrollViewer HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto">
+  <StackPanel MinWidth="620" MaxWidth="1120" Padding="26,20,26,36" Spacing="14">
+   <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="12">
+    <TextBlock Text="音频调音台" Style="{ThemeResource TitleTextBlockStyle}"/>
+    <TextBlock Grid.Column="1" x:Name="Volume" VerticalAlignment="Center" FontWeight="SemiBold"/>
+    <ToggleSwitch Grid.Column="2" x:Name="Bypass" OnContent="已旁路" OffContent="旁路"/>
+    <Button Grid.Column="3" Click="Reset" Content="重置"/>
+   </Grid>
+   <TextBlock x:Name="Status" Style="{StaticResource Note}"/>
+   <Border Style="{StaticResource Card}">
+    <StackPanel Spacing="12">
+     <Grid x:Name="Presets"/>
+     <Grid ColumnDefinitions="*,Auto">
+      <TextBlock Text="频率响应" Style="{StaticResource Section}"/>
+      <TextBlock Grid.Column="1" Text="拖动曲线或滑块可自定义增益（dB）" Style="{StaticResource Note}"/>
+     </Grid>
+     <Canvas x:Name="Curve" Height="164" Background="Transparent" ManipulationMode="None"
+             PointerPressed="BeginEdit" PointerMoved="Edit" PointerReleased="FinishEdit"
+             PointerCanceled="FinishEdit" PointerCaptureLost="FinishEdit"/>
+     <Grid x:Name="Bands"/>
+     <TextBlock x:Name="Description" Style="{StaticResource Note}"/>
+    </StackPanel>
+   </Border>
+   <Border Style="{StaticResource Card}">
+    <StackPanel Spacing="8">
+     <TextBlock Text="声音增强" Style="{StaticResource Section}"/>
+     <Grid ColumnDefinitions="*,*" ColumnSpacing="16" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto">
+      <ToggleSwitch x:Name="Loud" OnContent="ISO-226 动态等响" OffContent="ISO-226 动态等响"/>
+      <Slider x:Name="LoudLevel" Grid.Column="1" Minimum="1" Maximum="10" StepFrequency="1" AutomationProperties.Name="动态等响强度"/>
+      <ToggleSwitch Grid.Row="1" x:Name="Bass" OnContent="虚拟低音" OffContent="虚拟低音"/>
+      <Slider Grid.Row="1" Grid.Column="1" x:Name="BassLevel" Minimum="1" Maximum="10" StepFrequency="1" AutomationProperties.Name="虚拟低音强度"/>
+      <ToggleSwitch Grid.Row="2" x:Name="Wide" OnContent="立体声拓宽" OffContent="立体声拓宽"/>
+      <Slider Grid.Row="2" Grid.Column="1" x:Name="WideLevel" Minimum="1" Maximum="10" StepFrequency="1" AutomationProperties.Name="拓宽强度"/>
+      <ToggleSwitch Grid.Row="3" x:Name="Limiter" OnContent="软限幅" OffContent="软限幅"/>
+      <ToggleSwitch Grid.Row="3" Grid.Column="1" x:Name="AutoGain" OnContent="自动前级增益" OffContent="自动前级增益"/>
+      <TextBlock Grid.Row="4" x:Name="TrimLabel" VerticalAlignment="Center"/>
+      <Slider Grid.Row="4" Grid.Column="1" x:Name="Trim" Maximum="18" StepFrequency="1" AutomationProperties.Name="高音衰减"/>
+      <TextBlock Grid.Row="5" x:Name="GainLabel" VerticalAlignment="Center"/>
+      <Slider Grid.Row="5" Grid.Column="1" x:Name="PreGain" Minimum="-15" Maximum="6" StepFrequency="0.1" AutomationProperties.Name="前级增益"/>
+     </Grid>
+    </StackPanel>
+   </Border>
+   <Border Style="{StaticResource Card}">
+    <StackPanel Spacing="10">
+     <TextBlock Text="参量滤波器" Style="{StaticResource Section}"/>
+     <Grid ColumnDefinitions="*,*,*" ColumnSpacing="8">
+      <ComboBox x:Name="Slot" MinHeight="40" HorizontalAlignment="Stretch" AutomationProperties.Name="滤波器编号"/>
+      <ComboBox x:Name="Filter" MinHeight="40" Grid.Column="1" HorizontalAlignment="Stretch" AutomationProperties.Name="类型"/>
+      <ToggleSwitch x:Name="BandEnabled" Grid.Column="2" OnContent="启用本段" OffContent="启用本段"/>
+     </Grid>
+     <Grid ColumnDefinitions="*,*,*" ColumnSpacing="8">
+      <NumberBox x:Name="Frequency" Header="频率 (Hz)" Minimum="20" Maximum="20000" SmallChange="10" SpinButtonPlacementMode="Inline"/>
+      <NumberBox x:Name="Gain" Grid.Column="1" Header="增益 (dB)" Minimum="-15" Maximum="15" SmallChange="0.5" SpinButtonPlacementMode="Inline"/>
+      <NumberBox x:Name="Quality" Grid.Column="2" Header="Q 值" Minimum="0.25" Maximum="8" SmallChange="0.05" SpinButtonPlacementMode="Inline"/>
+     </Grid>
+    </StackPanel>
+   </Border>
+   <Border Style="{StaticResource Card}">
+    <StackPanel Spacing="10">
+     <TextBlock Text="自定义预设" Style="{StaticResource Section}"/>
+     <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+      <ComboBox x:Name="Saved" PlaceholderText="选择预设" MinHeight="40" HorizontalAlignment="Stretch"/>
+      <Button Grid.Column="1" Content="保存预设" Click="SavePreset"/>
+      <Button Grid.Column="2" Content="删除" Click="DeletePreset"/>
+     </Grid>
+     <StackPanel Orientation="Horizontal" Spacing="10">
+      <Button Content="导入 APO" Click="Import"/>
+      <Button Content="导出 APO" Click="Export"/>
+     </StackPanel>
+    </StackPanel>
+   </Border>
+  </StackPanel>
+ </ScrollViewer>
+</Page>

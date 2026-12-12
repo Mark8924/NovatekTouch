@@ -1,0 +1,160 @@
+using System;
+using System.Linq;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using ShengFpsHud;
+
+namespace ShengControlCenter;
+
+// Share selection logic without rebuilding buttons under an active pointer.
+internal sealed class Pills
+{
+    readonly ToggleButton[] buttons;
+    readonly FontIcon[] checks;
+    int selected = -1;
+
+    internal Pills(Grid row, string[] names, Action<int> choose, int columns = 0)
+    {
+        if (columns == 0) columns = names.Length;
+        row.ColumnSpacing = row.RowSpacing = 6;
+        buttons = new ToggleButton[names.Length];
+        checks = new FontIcon[names.Length];
+        for (int i = 0; i < columns; i++) row.ColumnDefinitions.Add(new ColumnDefinition());
+        for (int i = 0; i < names.Length; i++)
+        {
+            if (i % columns == 0) row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            int index = i;
+            var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+            checks[i] = new FontIcon { Glyph = "\uE73E", FontSize = 12, Visibility = Visibility.Collapsed };
+            line.Children.Add(checks[i]);
+            line.Children.Add(new TextBlock { Text = names[i], FontSize = 13 });
+            var button = buttons[i] = new ToggleButton {
+                Content = line, MinHeight = 40, CornerRadius = new CornerRadius(20),
+                Padding = new Thickness(3, 4, 3, 4), HorizontalAlignment = HorizontalAlignment.Stretch
+            };
+            AutomationProperties.SetName(button, names[i]);
+            button.Click += (_, _) => { Select(selected); choose(index); };
+            Grid.SetColumn(button, i % columns);
+            Grid.SetRow(button, i / columns);
+            row.Children.Add(button);
+        }
+    }
+
+    internal void Select(int index)
+    {
+        selected = index;
+        for (int i = 0; i < buttons.Length; i++)
+        {
+            buttons[i].IsChecked = i == index;
+            checks[i].Visibility = i == index ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+}
+
+internal sealed class QuickSettings
+{
+    internal static readonly string[] Outputs = { "仅平板", "复制", "扩展", "仅外接" };
+    internal static readonly string[] Tiers = { "静音低温", "均衡推荐", "性能释放" };
+    readonly Pills modes, rates, topology, surfaces, tiers;
+
+    internal QuickSettings(Grid display, Grid refresh, Grid output, Grid surface, Grid perf, bool compact)
+    {
+        var app = App.Instance;
+        modes = new(display, HardwareBackend.Resolutions.Select(d => $"{d.Width}×{d.Height}").ToArray(),
+            i => app.Change(_ => HardwareBackend.SetDisplay(resolution: i)), compact ? 2 : 4);
+        rates = new(refresh, HardwareBackend.Rates.Select(x => x + " Hz").ToArray(),
+            i => app.Change(_ => HardwareBackend.SetDisplay(rate: i)));
+        topology = new(output, Outputs, i => app.Change(_ => HardwareBackend.SetDisplay(topology: i)));
+        surfaces = new(surface, ["关闭", "触摸板", "数位板"], i => app.Change(_ => {
+            HardwareBackend.SaveMode(i);
+            return null;
+        }));
+        tiers = new(perf, Tiers, i => app.Change(_ => HardwareBackend.SetTier(i)));
+        app.DeviceChanged += Update;
+        Update();
+    }
+
+    void Update()
+    {
+        if (App.Instance.Device is not { } d) return;
+        modes.Select(Array.IndexOf(HardwareBackend.Resolutions, (Math.Max(d.Width, d.Height), Math.Min(d.Width, d.Height))));
+        rates.Select(Array.IndexOf(HardwareBackend.Rates, d.Rate));
+        topology.Select(d.TopologyIndex);
+        surfaces.Select(d.Mode);
+        tiers.Select(d.Tier);
+    }
+}
+
+internal sealed class HudOptions
+{
+    readonly FpsHudConfig c = App.Instance.Config;
+    readonly ToggleButton[] chips;
+    readonly ToggleSwitch master;
+    bool updating;
+
+    internal HudOptions(ToggleSwitch enabled, Grid grid, bool compact)
+    {
+        master = enabled;
+        string[] names = ["帧率", "低帧", "帧时间曲线", "图形接口", "GPU/CPU 耗时", "CPU 占用", "内存", "功耗", "锁定穿透", "深色"];
+        Action<bool>[] set = [v => c.ShowFps = v, v => c.ShowFrameStats = v, v => c.ShowGraph = v,
+            v => c.ShowApi = v, v => c.ShowGpuCpuMs = v, v => c.ShowCpu = v, v => c.ShowRam = v,
+            v => c.ShowPower = v, v => c.Locked = v, v => c.IsDark = v];
+        chips = new ToggleButton[names.Length];
+        int columns = compact ? 3 : 4;
+        grid.RowSpacing = grid.ColumnSpacing = 6;
+        for (int i = 0; i < columns; i++) grid.ColumnDefinitions.Add(new ColumnDefinition());
+        for (int i = 0; i <= names.Length; i++)
+        {
+            int index = i;
+            if (i % columns == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            ButtonBase b;
+            if (i == names.Length)
+            {
+                b = new Button { Content = "重置位置" };
+                b.Click += (_, _) => { c.PosX = c.PosY = -1; App.Instance.ApplySettings(); };
+                Grid.SetColumnSpan(b, columns - i % columns);
+            }
+            else
+            {
+                var chip = chips[i] = new ToggleButton { Content = names[i] };
+                chip.Click += (_, _) =>
+                {
+                    set[index](chip.IsChecked == true);
+                    if (!(c.ShowFps || c.ShowFrameStats || c.ShowGraph || c.ShowApi ||
+                        c.ShowGpuCpuMs || c.ShowCpu || c.ShowRam || c.ShowPower)) c.ShowFps = true;
+                    App.Instance.ApplySettings(index == 9);
+                };
+                b = chip;
+            }
+            b.MinHeight = 40;
+            b.FontSize = 13;
+            b.CornerRadius = new CornerRadius(18);
+            b.HorizontalAlignment = HorizontalAlignment.Stretch;
+            b.Padding = new Thickness(4, 3, 4, 3);
+            Grid.SetRow(b, i / columns);
+            Grid.SetColumn(b, i % columns);
+            grid.Children.Add(b);
+        }
+        master.Toggled += (_, _) =>
+        {
+            if (updating) return;
+            c.Enabled = master.IsOn;
+            App.Instance.ApplySettings();
+        };
+        App.Instance.SettingsChanged += Update;
+        Update();
+    }
+
+    void Update()
+    {
+        updating = true;
+        master.IsOn = c.Enabled;
+        bool[] values = [c.ShowFps, c.ShowFrameStats, c.ShowGraph, c.ShowApi, c.ShowGpuCpuMs,
+            c.ShowCpu, c.ShowRam, c.ShowPower, c.Locked, c.IsDark];
+        for (int i = 0; i < values.Length; i++) chips[i].IsChecked = values[i];
+        chips[9].Content = c.IsDark ? "深色" : "浅色";
+        updating = false;
+    }
+}
