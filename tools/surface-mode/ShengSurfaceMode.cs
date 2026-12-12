@@ -929,12 +929,50 @@ class ShengSurfaceMode : NativeWindow {
         return root;
     }
 
+    sealed class ScaledMenuRenderer : ToolStripProfessionalRenderer {
+        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e) {
+            if (e == null || e.Graphics == null) return;
+            Rectangle box = e.ImageRectangle;
+            int side = Math.Max(16, Math.Min(e.Item != null ? e.Item.Height - 4 : box.Height, Math.Max(box.Width, box.Height)));
+            int cx = box.X + box.Width / 2;
+            int cy = (e.Item != null ? e.Item.Height / 2 : box.Y + box.Height / 2);
+            Rectangle r = new Rectangle(cx - side / 2, cy - side / 2, side, side);
+
+            Graphics g = e.Graphics;
+            SmoothingMode prev = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            try {
+                using (var bg = new SolidBrush(Color.FromArgb(42, 0, 120, 212))) {
+                    g.FillRectangle(bg, r);
+                }
+                using (var border = new Pen(Color.FromArgb(180, 0, 120, 212), Math.Max(1f, side / 18f))) {
+                    g.DrawRectangle(border, r);
+                }
+                float stroke = Math.Max(1.8f, side * 0.12f);
+                PointF p1 = new PointF(r.Left + side * 0.22f, r.Top + side * 0.52f);
+                PointF p2 = new PointF(r.Left + side * 0.43f, r.Top + side * 0.73f);
+                PointF p3 = new PointF(r.Left + side * 0.80f, r.Top + side * 0.28f);
+                using (var pen = new Pen(Color.FromArgb(0, 102, 192), stroke)) {
+                    pen.StartCap = LineCap.Round;
+                    pen.EndCap = LineCap.Round;
+                    pen.LineJoin = LineJoin.Round;
+                    g.DrawLines(pen, new PointF[] { p1, p2, p3 });
+                }
+            } finally {
+                g.SmoothingMode = prev;
+            }
+        }
+    }
+
+    static readonly ScaledMenuRenderer MenuRenderer = new ScaledMenuRenderer();
+
     ShengSurfaceMode() {
         CreateHandle(new CreateParams { Caption = "ShengSurfaceModeWindow" });
         currentMode = LoadSavedMode();
         currentAreaPct = LoadSavedAreaPct();
 
         menu = new ContextMenuStrip();
+        menu.Renderer = MenuRenderer;
         var title = new ToolStripMenuItem("小米平板 6S Pro 硬件助手") { Enabled = false };
         statusItem = new ToolStripMenuItem("正在检测驱动...") { Enabled = false };
         areaItem = new ToolStripMenuItem("有效区: --") { Enabled = false };
@@ -1082,6 +1120,7 @@ class ShengSurfaceMode : NativeWindow {
 
     static void ApplyDropDownFont(ToolStripMenuItem parent, Font font, int imgPx) {
         if (parent == null || parent.DropDown == null) return;
+        parent.DropDown.Renderer = MenuRenderer;
         parent.DropDown.Font = font;
         parent.DropDown.ImageScalingSize = new Size(imgPx, imgPx);
         foreach (ToolStripItem sub in parent.DropDownItems) {
