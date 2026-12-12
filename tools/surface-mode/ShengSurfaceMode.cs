@@ -965,6 +965,15 @@ class ShengSurfaceMode : NativeWindow {
     ShengAudioEq.AudioEqForm eqForm;
     readonly ToolStripMenuItem itemGraphicsCompat;
     ShengGraphicsCompat.GraphicsCompatForm gfxForm;
+    readonly ToolStripMenuItem menuFpsHud;
+    readonly ToolStripMenuItem itemHudEnable;
+    readonly ToolStripMenuItem itemHudApi;
+    readonly ToolStripMenuItem itemHudFrameStats;
+    readonly ToolStripMenuItem itemHudGpuCpu;
+    readonly ToolStripMenuItem itemHudGraph;
+    readonly ToolStripMenuItem itemHudSystem;
+    ShengFpsHud.FpsHudConfig hudCfg;
+    ShengFpsHud.FpsHudForm hudForm;
     readonly ToolStripMenuItem[] boldHeaders;
     readonly System.Windows.Forms.Timer syncTimer;
     uint lastMenuDpi;
@@ -1252,7 +1261,26 @@ class ShengSurfaceMode : NativeWindow {
         var gfxTitle = new ToolStripMenuItem("图形与游戏加速") { Enabled = false };
         itemGraphicsCompat = new ToolStripMenuItem("打开图形与游戏加速中心", null, (s, e) => OpenGraphicsCompatWindow());
 
-        var itemExit = new ToolStripMenuItem("退出", null, (s, e) => Application.Exit());
+        hudCfg = ShengFpsHud.FpsHudConfig.Load();
+        menuFpsHud = new ToolStripMenuItem("性能监控浮窗 (OSD)");
+        itemHudEnable = new ToolStripMenuItem("开启左上角 FPS 浮窗", null, (s, e) => ToggleFpsHudEnabled());
+        itemHudApi = new ToolStripMenuItem("显示渲染 API (DX11/Vulkan/OGL)", null, (s, e) => ToggleFpsHudOption(0));
+        itemHudFrameStats = new ToolStripMenuItem("显示 1% Low 与帧时间", null, (s, e) => ToggleFpsHudOption(1));
+        itemHudGpuCpu = new ToolStripMenuItem("显示 GPU / CPU 帧耗时", null, (s, e) => ToggleFpsHudOption(2));
+        itemHudGraph = new ToolStripMenuItem("显示实时帧时间曲线图", null, (s, e) => ToggleFpsHudOption(3));
+        itemHudSystem = new ToolStripMenuItem("显示 CPU / 内存 / 电池功耗", null, (s, e) => ToggleFpsHudOption(4));
+        menuFpsHud.DropDownItems.Add(itemHudEnable);
+        menuFpsHud.DropDownItems.Add(new ToolStripSeparator());
+        menuFpsHud.DropDownItems.Add(itemHudApi);
+        menuFpsHud.DropDownItems.Add(itemHudFrameStats);
+        menuFpsHud.DropDownItems.Add(itemHudGpuCpu);
+        menuFpsHud.DropDownItems.Add(itemHudGraph);
+        menuFpsHud.DropDownItems.Add(itemHudSystem);
+
+        var itemExit = new ToolStripMenuItem("退出", null, (s, e) => {
+            if (hudForm != null && !hudForm.IsDisposed) { hudForm.Dispose(); hudForm = null; }
+            Application.Exit();
+        });
 
         boldHeaders = new ToolStripMenuItem[] { title, postureTitle, touchTitle, audioTitle, gfxTitle, extTitle, penTitle, kbdTitle };
         menu.Items.Add(title);
@@ -1272,6 +1300,7 @@ class ShengSurfaceMode : NativeWindow {
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(gfxTitle);
         menu.Items.Add(itemGraphicsCompat);
+        menu.Items.Add(menuFpsHud);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(extTitle);
         menu.Items.Add(itemOff);
@@ -1315,6 +1344,10 @@ class ShengSurfaceMode : NativeWindow {
         syncTimer.Start();
 
         SyncWithDriver();
+        SyncFpsHudState();
+        Application.ApplicationExit += (s, e) => {
+            if (hudForm != null && !hudForm.IsDisposed) { hudForm.Dispose(); hudForm = null; }
+        };
     }
 
     static void ApplyDropDownStyle(ToolStripMenuItem parent, Font font, int imgPx, int padY, int padOuter, int sepPad) {
@@ -1379,6 +1412,7 @@ class ShengSurfaceMode : NativeWindow {
             ApplyDropDownStyle(menuPosture, menuRegularFont, imgPx, padY, padOuter, sepPad);
             ApplyDropDownStyle(menuPerfMode, menuRegularFont, imgPx, padY, padOuter, sepPad);
             ApplyDropDownStyle(menuAudioPreset, menuRegularFont, imgPx, padY, padOuter, sepPad);
+            ApplyDropDownStyle(menuFpsHud, menuRegularFont, imgPx, padY, padOuter, sepPad);
             ApplyDropDownStyle(menuPenArea, menuRegularFont, imgPx, padY, padOuter, sepPad);
             ApplyDropDownStyle(menuPenMiddle, menuRegularFont, imgPx, padY, padOuter, sepPad);
             ApplyDropDownStyle(menuPenLower, menuRegularFont, imgPx, padY, padOuter, sepPad);
@@ -1394,6 +1428,7 @@ class ShengSurfaceMode : NativeWindow {
             ApplyDropDownStyle(menuPosture, menuRegularFont, imgPx, padY, padOuter, sepPad);
             ApplyDropDownStyle(menuPerfMode, menuRegularFont, imgPx, padY, padOuter, sepPad);
             ApplyDropDownStyle(menuAudioPreset, menuRegularFont, imgPx, padY, padOuter, sepPad);
+            ApplyDropDownStyle(menuFpsHud, menuRegularFont, imgPx, padY, padOuter, sepPad);
             ApplyDropDownStyle(menuPenArea, menuRegularFont, imgPx, padY, padOuter, sepPad);
             ApplyDropDownStyle(menuPenMiddle, menuRegularFont, imgPx, padY, padOuter, sepPad);
             ApplyDropDownStyle(menuPenLower, menuRegularFont, imgPx, padY, padOuter, sepPad);
@@ -1415,12 +1450,20 @@ class ShengSurfaceMode : NativeWindow {
         currentMode = mode;
         SaveMode(mode);
         SyncWithDriver();
+        SyncFpsHudState();
+        Application.ApplicationExit += (s, e) => {
+            if (hudForm != null && !hudForm.IsDisposed) { hudForm.Dispose(); hudForm = null; }
+        };
     }
 
     void SelectAreaPct(int pct) {
         currentAreaPct = pct;
         SaveAreaPct(pct);
         SyncWithDriver();
+        SyncFpsHudState();
+        Application.ApplicationExit += (s, e) => {
+            if (hudForm != null && !hudForm.IsDisposed) { hudForm.Dispose(); hudForm = null; }
+        };
     }
 
     void SelectPenButton(string regName, int action) {
@@ -1585,6 +1628,54 @@ class ShengSurfaceMode : NativeWindow {
                     DateTime.Now.ToString("s") + " " + ex.ToString() + Environment.NewLine);
             } catch {}
             MessageBox.Show("无法打开图形与单游戏加速中心: " + ex.Message, "小米平板 6S Pro 硬件助手", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    void ToggleFpsHudEnabled() {
+        hudCfg.Enabled = !hudCfg.Enabled;
+        hudCfg.Save();
+        SyncFpsHudState();
+    }
+
+    void ToggleFpsHudOption(int which) {
+        if (which == 0) hudCfg.ShowApi = !hudCfg.ShowApi;
+        else if (which == 1) hudCfg.ShowFrameStats = !hudCfg.ShowFrameStats;
+        else if (which == 2) hudCfg.ShowGpuCpuMs = !hudCfg.ShowGpuCpuMs;
+        else if (which == 3) hudCfg.ShowGraph = !hudCfg.ShowGraph;
+        else if (which == 4) hudCfg.ShowSystem = !hudCfg.ShowSystem;
+        hudCfg.Save();
+        SyncFpsHudState();
+    }
+
+    string GetShortPerfTag() {
+        uint cap = LoadSavedPrimeCapKhz();
+        if (cap == 0U || cap >= 3000000U) return "满血";
+        if (cap >= 2500000U) return "均衡";
+        return "省电";
+    }
+
+    void SyncFpsHudState() {
+        if (hudCfg == null) hudCfg = ShengFpsHud.FpsHudConfig.Load();
+        menuFpsHud.Text = hudCfg.Enabled ? "性能监控浮窗 (OSD: 已开启)" : "性能监控浮窗 (OSD: 已关闭)";
+        itemHudEnable.Checked = hudCfg.Enabled;
+        itemHudApi.Checked = hudCfg.ShowApi;
+        itemHudFrameStats.Checked = hudCfg.ShowFrameStats;
+        itemHudGpuCpu.Checked = hudCfg.ShowGpuCpuMs;
+        itemHudGraph.Checked = hudCfg.ShowGraph;
+        itemHudSystem.Checked = hudCfg.ShowSystem;
+
+        if (hudCfg.Enabled) {
+            if (hudForm == null || hudForm.IsDisposed) {
+                uint dpi = QueryLiveDpi(new Point(20, 20));
+                hudForm = new ShengFpsHud.FpsHudForm(dpi, hudCfg, GetShortPerfTag);
+            } else {
+                hudForm.ApplyConfig(hudCfg);
+            }
+            hudForm.StartOverlay();
+        } else {
+            if (hudForm != null && !hudForm.IsDisposed) {
+                hudForm.StopOverlay();
+            }
         }
     }
 

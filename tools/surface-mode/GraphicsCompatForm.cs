@@ -14,13 +14,15 @@ using System.Text;
 using System.Windows.Forms;
 using Microsoft.Win32;
 using ShengAudioEq;
+using ShengFpsHud;
 
 namespace ShengGraphicsCompat {
 
 public enum CompatMode {
     DxvkDx9 = 0,
     DxvkDx8 = 1,
-    CncDdraw = 2
+    CncDdraw = 2,
+    Auto = 3
 }
 
 public enum PeArch {
@@ -42,10 +44,7 @@ public class PeAnalysis {
     public string DetectedSource;
 
     public CompatMode RecommendedMode() {
-        if (ImportsD3d8) return CompatMode.DxvkDx8;
-        if (ImportsD3d9) return CompatMode.DxvkDx9;
-        if (ImportsDdraw && Arch == PeArch.X86) return CompatMode.CncDdraw;
-        return CompatMode.DxvkDx9;
+        return CompatMode.Auto;
     }
 
     public string ArchLabel() {
@@ -319,19 +318,21 @@ public static class CompatManager {
 
     public static string GetModeLabel(CompatMode mode) {
         switch (mode) {
-            case CompatMode.DxvkDx9: return "DXVK (DX9 -> Vulkan)";
-            case CompatMode.DxvkDx8: return "DXVK (DX8 -> Vulkan)";
-            case CompatMode.CncDdraw: return "cnc-ddraw (DX7 / DDraw)";
-            default: return "DXVK (DX9)";
+            case CompatMode.Auto: return "智能自动（DX9/DX8/DX7 自动适配）";
+            case CompatMode.DxvkDx9: return "仅 DXVK (DX9 -> Vulkan)";
+            case CompatMode.DxvkDx8: return "仅 DXVK (DX8 -> Vulkan)";
+            case CompatMode.CncDdraw: return "仅 cnc-ddraw (DX7 / DDraw)";
+            default: return "智能自动（DX9/DX8/DX7 自动适配）";
         }
     }
 
     public static string GetModeShortLabel(CompatMode mode) {
         switch (mode) {
+            case CompatMode.Auto: return "智能自动";
             case CompatMode.DxvkDx9: return "DXVK DX9";
             case CompatMode.DxvkDx8: return "DXVK DX8";
             case CompatMode.CncDdraw: return "cnc-ddraw DX7";
-            default: return "DXVK DX9";
+            default: return "智能自动";
         }
     }
 
@@ -541,7 +542,29 @@ public static class CompatManager {
         Restore(entry, out dummy);
 
         var fileMap = new List<KeyValuePair<string, string>>();
-        if (entry.Mode == CompatMode.CncDdraw) {
+        if (entry.Mode == CompatMode.Auto) {
+            if (entry.Arch == PeArch.Arm64) {
+                message = "原生 ARM64 程序已走系统原生硬件加速，无需部署老游戏 DX 转译 DLL。";
+                return false;
+            }
+            string sub = (entry.Arch == PeArch.X64) ? "x64" : "x32";
+            string d3d9 = Path.Combine(CompatRoot, @"dxvk\" + sub + @"\d3d9.dll");
+            string d3d8 = Path.Combine(CompatRoot, @"dxvk\" + sub + @"\d3d8.dll");
+            string conf = Path.Combine(CompatRoot, @"dxvk\dxvk.conf");
+            if (File.Exists(d3d9)) fileMap.Add(new KeyValuePair<string, string>(d3d9, "d3d9.dll"));
+            if (entry.Arch != PeArch.X64 && File.Exists(d3d8)) fileMap.Add(new KeyValuePair<string, string>(d3d8, "d3d8.dll"));
+            if (File.Exists(conf)) fileMap.Add(new KeyValuePair<string, string>(conf, "dxvk.conf"));
+            if (entry.Arch != PeArch.X64) {
+                string ddraw = Path.Combine(CompatRoot, @"cnc-ddraw\ddraw.dll");
+                string ddrawIni = Path.Combine(CompatRoot, @"cnc-ddraw\ddraw.ini");
+                if (File.Exists(ddraw)) fileMap.Add(new KeyValuePair<string, string>(ddraw, "ddraw.dll"));
+                if (File.Exists(ddrawIni)) fileMap.Add(new KeyValuePair<string, string>(ddrawIni, "ddraw.ini"));
+            }
+            if (fileMap.Count == 0) {
+                message = "未找到加速包文件（" + CompatRoot + "），请先更新驱动加速包。";
+                return false;
+            }
+        } else if (entry.Mode == CompatMode.CncDdraw) {
             if (entry.Arch == PeArch.X64 || entry.Arch == PeArch.Arm64) {
                 message = "cnc-ddraw 仅支持 32 位 (x86) 老游戏；当前程序为 64 位。";
                 return false;
@@ -731,16 +754,17 @@ public static class CompatManager {
                 string title = "";
                 try { title = p.MainWindowTitle ?? ""; } catch {}
 
-                bool liveOldDx = false;
+                string liveApi = FpsHudForm.DetectLiveApiForPid(p.Id, "");
+                bool liveOldDx = (liveApi == "DX9" || liveApi == "DX9(VK)" || liveApi == "DX8" || liveApi == "DX7");
                 string liveDxName = "";
-                try {
-                    foreach (ProcessModule mod in p.Modules) {
-                        string mn = (mod.ModuleName ?? "").ToLowerInvariant();
-                        if (mn == "d3d8.dll") { liveOldDx = true; liveDxName = "DX8 (运行中已加载)"; break; }
-                        if (mn == "d3d9.dll") { liveOldDx = true; liveDxName = "DX9 (运行中已加载)"; }
-                        else if (mn == "ddraw.dll" && !liveOldDx) { liveOldDx = true; liveDxName = "DX7/DDraw (运行中已加载)"; }
-                    }
-                } catch {}
+                if (liveApi == "DX8") liveDxName = "DX8 (运行中 · 推荐加速)";
+                else if (liveApi == "DX9" || liveApi == "DX9(VK)") liveDxName = "DX9 (运行中 · 推荐加速)";
+                else if (liveApi == "DX7") liveDxName = "DX7 (运行中 · 推荐加速)";
+                else if (liveApi == "DX10") liveDxName = "DX10 (已走系统加速)";
+                else if (liveApi == "DX11") liveDxName = "DX11 (已走系统加速)";
+                else if (liveApi == "DX12") liveDxName = "DX12 (已走系统加速)";
+                else if (liveApi == "VULKAN") liveDxName = "Vulkan (已原生加速)";
+                else if (liveApi == "OGL" || liveApi == "OGL原生") liveDxName = liveApi + " (OpenGL)";
 
                 if (IsBuiltInSystemApp(exePath, liveOldDx)) continue;
                 if (string.IsNullOrEmpty(title) && !liveOldDx) continue;
@@ -778,11 +802,12 @@ public class GraphicsCompatForm : Form {
     List<GameCompatEntry> entries = new List<GameCompatEntry>();
 
     Panel topBar, oglCard, toolbarPanel, actionBar, statusBar;
-    Label lblTitle, lblSub, lblOglTitle, lblOglStatus, lblPackBadge, lblActionHint, lblStatus, lblEmptyHint;
+    Label lblTitle, lblSub, lblOglTitle, lblOglStatus, lblPackBadge, lblActionHint, lblModePrefix, lblStatus, lblEmptyHint;
     M3PillButton btnTheme;
     Button btnRefresh, btnOglZink, btnOglNative;
     Button btnAddExe, btnScanProc, btnSyncAll;
-    Button btnModeDx9, btnModeDx8, btnModeDdraw;
+    ComboBox cmbMode;
+    bool updatingModeCombo;
     Button btnToggleDeploy, btnOpenDir, btnRemove;
     ListBox listGames;
     Font fontTitle, fontSub, fontBody, fontBold, fontSmall, fontMono;
@@ -1032,37 +1057,55 @@ public class GraphicsCompatForm : Form {
             AutoEllipsis = true
         };
 
-        var actBtns = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 7, RowCount = 1 };
-        actBtns.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(116))); // DXVK DX9
-        actBtns.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(116))); // DXVK DX8
-        actBtns.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(144))); // cnc-ddraw
+        var actBtns = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 6, RowCount = 1 };
+        actBtns.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(74)));  // 加速策略:
+        actBtns.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(268))); // ComboBox (智能自动 默认)
         actBtns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));    // spacer
-        actBtns.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(148))); // Enable/Disable
-        actBtns.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(96)));  // Open folder
-        actBtns.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(86)));  // Remove
+        actBtns.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(156))); // 一键启用加速 / 停用并还原
+        actBtns.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(96)));  // 打开目录
+        actBtns.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(84)));  // 移除
         actBtns.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
-        btnModeDx9 = MakeTouchButton("DXVK DX9", (s, e) => OnSelectEntryMode(CompatMode.DxvkDx9));
-        btnModeDx8 = MakeTouchButton("DXVK DX8", (s, e) => OnSelectEntryMode(CompatMode.DxvkDx8));
-        btnModeDdraw = MakeTouchButton("cnc-ddraw DX7", (s, e) => OnSelectEntryMode(CompatMode.CncDdraw));
-        btnToggleDeploy = MakeTouchButton("启用加速", (s, e) => OnToggleSelectedDeploy());
+        lblModePrefix = new Label {
+            Text = "加速策略",
+            Font = fontBody,
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft
+        };
+        cmbMode = new ComboBox {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            FlatStyle = FlatStyle.Flat,
+            Font = fontBody,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, S(10), 0, S(2))
+        };
+        cmbMode.Items.Add("智能自动（推荐 · 免判断 DX7/8/9）");
+        cmbMode.Items.Add("仅 DXVK DX9（手动指定）");
+        cmbMode.Items.Add("仅 DXVK DX8（手动指定）");
+        cmbMode.Items.Add("仅 cnc-ddraw DX7（手动指定）");
+        cmbMode.SelectedIndexChanged += (s, e) => {
+            if (updatingModeCombo || cmbMode.SelectedIndex < 0) return;
+            CompatMode[] map = new CompatMode[] { CompatMode.Auto, CompatMode.DxvkDx9, CompatMode.DxvkDx8, CompatMode.CncDdraw };
+            OnSelectEntryMode(map[cmbMode.SelectedIndex]);
+        };
+
+        btnToggleDeploy = MakeTouchButton("一键启用加速", (s, e) => OnToggleSelectedDeploy());
         btnToggleDeploy.Font = fontBold;
         btnOpenDir = MakeTouchButton("打开目录", (s, e) => OnOpenSelectedDir());
         btnRemove = MakeTouchButton("移除", (s, e) => OnRemoveSelected());
 
-        Button[] rowBtns = new Button[] { btnModeDx9, btnModeDx8, btnModeDdraw, btnToggleDeploy, btnOpenDir, btnRemove };
+        Button[] rowBtns = new Button[] { btnToggleDeploy, btnOpenDir, btnRemove };
         for (int i = 0; i < rowBtns.Length; i++) {
             rowBtns[i].Dock = DockStyle.Fill;
-            rowBtns[i].Margin = new Padding(i == 0 ? 0 : S(6), S(6), 0, S(2));
+            rowBtns[i].Margin = new Padding(S(6), S(6), 0, S(2));
         }
 
-        actBtns.Controls.Add(btnModeDx9, 0, 0);
-        actBtns.Controls.Add(btnModeDx8, 1, 0);
-        actBtns.Controls.Add(btnModeDdraw, 2, 0);
-        actBtns.Controls.Add(new Panel { Dock = DockStyle.Fill }, 3, 0);
-        actBtns.Controls.Add(btnToggleDeploy, 4, 0);
-        actBtns.Controls.Add(btnOpenDir, 5, 0);
-        actBtns.Controls.Add(btnRemove, 6, 0);
+        actBtns.Controls.Add(lblModePrefix, 0, 0);
+        actBtns.Controls.Add(cmbMode, 1, 0);
+        actBtns.Controls.Add(new Panel { Dock = DockStyle.Fill }, 2, 0);
+        actBtns.Controls.Add(btnToggleDeploy, 3, 0);
+        actBtns.Controls.Add(btnOpenDir, 4, 0);
+        actBtns.Controls.Add(btnRemove, 5, 0);
 
         actRoot.Controls.Add(lblActionHint, 0, 0);
         actRoot.Controls.Add(actBtns, 0, 1);
@@ -1198,6 +1241,8 @@ public class GraphicsCompatForm : Form {
         lblOglTitle.ForeColor = theme.TextPrimary;
         lblOglStatus.ForeColor = theme.TextSecondary;
         lblActionHint.ForeColor = theme.TextSecondary;
+        if (lblModePrefix != null) lblModePrefix.ForeColor = theme.TextSecondary;
+        if (cmbMode != null) { cmbMode.BackColor = theme.ControlBg; cmbMode.ForeColor = theme.TextPrimary; }
         lblStatus.ForeColor = theme.TextSecondary;
 
         btnTheme.Theme = theme;
@@ -1314,11 +1359,12 @@ public class GraphicsCompatForm : Form {
         GameCompatEntry sel = SelectedEntry();
         bool has = (sel != null);
         if (!has) {
-            lblActionHint.Text = "请选择上方列表中的游戏，或点击「＋ 添加游戏 (.exe)」添加需要加速的 DX9 / DX8 / DX7 游戏";
-            StyleButton(btnModeDx9, false, false, false);
-            StyleButton(btnModeDx8, false, false, false);
-            StyleButton(btnModeDdraw, false, false, false);
-            btnToggleDeploy.Text = "启用加速";
+            lblActionHint.Text = "点上方「＋ 添加游戏 (.exe)」或「扫描运行中程序」，无需判断 DX 几，自动识别并一键加速";
+            updatingModeCombo = true;
+            cmbMode.SelectedIndex = 0;
+            cmbMode.Enabled = false;
+            updatingModeCombo = false;
+            btnToggleDeploy.Text = "一键启用加速";
             StyleButton(btnToggleDeploy, false, false, false);
             StyleButton(btnOpenDir, false, false, false);
             StyleButton(btnRemove, false, true, false);
@@ -1326,17 +1372,20 @@ public class GraphicsCompatForm : Form {
         }
 
         string archStr = (sel.Arch == PeArch.X64) ? "x64 (64位)" : (sel.Arch == PeArch.X86 ? "x86 (32位)" : "未知架构");
-        lblActionHint.Text = string.Format("当前选中：{0}  |  架构：{1}  |  检测 API：{2}  |  模式：{3}",
-            sel.DisplayName, archStr, sel.DetectedApi, CompatManager.GetModeLabel(sel.Mode));
+        lblActionHint.Text = string.Format("当前选中：{0}  |  架构：{1}  |  识别图形接口：{2}",
+            sel.DisplayName, archStr, sel.DetectedApi);
 
-        bool allowDxvk = (sel.Arch != PeArch.Arm64) && CompatManager.HasDxvkPack();
-        bool allowDdraw = (sel.Arch == PeArch.X86 || sel.Arch == PeArch.Unknown) && CompatManager.HasCncDdrawPack();
-        StyleButton(btnModeDx9, sel.Mode == CompatMode.DxvkDx9, false, allowDxvk);
-        StyleButton(btnModeDx8, sel.Mode == CompatMode.DxvkDx8, false, allowDxvk);
-        StyleButton(btnModeDdraw, sel.Mode == CompatMode.CncDdraw, false, allowDdraw);
+        updatingModeCombo = true;
+        int idx = 0;
+        if (sel.Mode == CompatMode.DxvkDx9) idx = 1;
+        else if (sel.Mode == CompatMode.DxvkDx8) idx = 2;
+        else if (sel.Mode == CompatMode.CncDdraw) idx = 3;
+        cmbMode.SelectedIndex = idx;
+        cmbMode.Enabled = (sel.Arch != PeArch.Arm64);
+        updatingModeCombo = false;
 
         btnToggleDeploy.Text = sel.Enabled ? "停用并还原" : "一键启用加速";
-        StyleButton(btnToggleDeploy, !sel.Enabled, sel.Enabled, true);
+        StyleButton(btnToggleDeploy, !sel.Enabled, sel.Enabled, sel.Arch != PeArch.Arm64);
         StyleButton(btnOpenDir, false, false, Directory.Exists(sel.GameDir));
         StyleButton(btnRemove, false, true, true);
     }
@@ -1596,7 +1645,7 @@ class RunningProcessPickerForm : Form {
             bool sel = (e.State & DrawItemState.Selected) != 0;
             Color bg = sel ? (theme.IsDark ? Color.FromArgb(30, 54, 74) : Color.FromArgb(224, 242, 254)) : theme.PanelBg;
             using (var b = new SolidBrush(bg)) e.Graphics.FillRectangle(b, e.Bounds);
-            string tag = c.LoadedOldDxLive ? c.LiveDxName : (c.Analysis != null ? c.Analysis.ApiLabel() : "");
+            string tag = !string.IsNullOrEmpty(c.LiveDxName) ? c.LiveDxName : (c.Analysis != null ? c.Analysis.ApiLabel() : "");
             string arch = c.Analysis != null ? c.Analysis.ArchLabel() : "";
             string head = c.ProcessName + (string.IsNullOrEmpty(c.WindowTitle) ? "" : (" — " + c.WindowTitle));
             Rectangle r1 = new Rectangle(e.Bounds.X + S(10), e.Bounds.Y + S(6), e.Bounds.Width - S(190), S(24));
