@@ -343,7 +343,7 @@ public static class CompatManager {
         } catch {}
         bool hasDxvk = HasDxvkPack();
         bool hasDdraw = HasCncDdrawPack();
-        if (hasDxvk && hasDdraw) return "DXVK 3.2.1 · cnc-ddraw 7.1";
+        if (hasDxvk && hasDdraw) return "DXVK 3.2.1 / cnc-ddraw 7.1";
         if (hasDxvk) return "DXVK 3.2.1";
         if (hasDdraw) return "cnc-ddraw 7.1";
         return "未安装加速包";
@@ -757,9 +757,9 @@ public static class CompatManager {
                 string liveApi = FpsHudForm.DetectLiveApiForPid(p.Id, "");
                 bool liveOldDx = (liveApi == "DX9" || liveApi == "DX9(VK)" || liveApi == "DX8" || liveApi == "DX7");
                 string liveDxName = "";
-                if (liveApi == "DX8") liveDxName = "DX8 (运行中 · 推荐加速)";
-                else if (liveApi == "DX9" || liveApi == "DX9(VK)") liveDxName = "DX9 (运行中 · 推荐加速)";
-                else if (liveApi == "DX7") liveDxName = "DX7 (运行中 · 推荐加速)";
+                if (liveApi == "DX8") liveDxName = "DX8 (运行中，推荐加速)";
+                else if (liveApi == "DX9" || liveApi == "DX9(VK)") liveDxName = "DX9 (运行中，推荐加速)";
+                else if (liveApi == "DX7") liveDxName = "DX7 (运行中，推荐加速)";
                 else if (liveApi == "DX10") liveDxName = "DX10 (已走系统加速)";
                 else if (liveApi == "DX11") liveDxName = "DX11 (已走系统加速)";
                 else if (liveApi == "DX12") liveDxName = "DX12 (已走系统加速)";
@@ -824,7 +824,7 @@ public class GraphicsCompatForm : Form {
         isDark = EqEngine.LoadDarkThemePreference();
         theme = isDark ? EqTheme.CreateDark() : EqTheme.CreateLight();
 
-        Text = "小米平板 6S Pro · 图形与单游戏加速中心";
+        Text = "小米平板 6S Pro 图形与单游戏加速中心";
         StartPosition = FormStartPosition.CenterScreen;
         ShowIcon = false;
         AutoScaleMode = AutoScaleMode.None;
@@ -845,7 +845,7 @@ public class GraphicsCompatForm : Form {
 
         BuildLayout();
         ApplyTheme();
-        LoadDataAndRefresh("就绪 · 已加载当前图形与游戏加速配置", false);
+        LoadDataAndRefresh("就绪，已加载当前图形与游戏加速配置", false);
     }
 
     Button MakeTouchButton(string text, EventHandler onClick) {
@@ -906,7 +906,7 @@ public class GraphicsCompatForm : Form {
             TextAlign = ContentAlignment.BottomLeft
         };
         lblSub = new Label {
-            Text = "全局 OpenGL 引擎切换 · DX9 / DX8 / DX7 单游戏无损转译（不动 System32）",
+            Text = "全局 OpenGL 引擎切换，DX9 / DX8 / DX7 单游戏无损转译（不动 System32）",
             Font = fontSub,
             Dock = DockStyle.Fill,
             TextAlign = ContentAlignment.TopLeft,
@@ -1079,7 +1079,7 @@ public class GraphicsCompatForm : Form {
             Dock = DockStyle.Fill,
             Margin = new Padding(0, S(10), 0, S(2))
         };
-        cmbMode.Items.Add("智能自动（推荐 · 免判断 DX7/8/9）");
+        cmbMode.Items.Add("智能自动（推荐，免判断 DX7/8/9）");
         cmbMode.Items.Add("仅 DXVK DX9（手动指定）");
         cmbMode.Items.Add("仅 DXVK DX8（手动指定）");
         cmbMode.Items.Add("仅 cnc-ddraw DX7（手动指定）");
@@ -1179,7 +1179,7 @@ public class GraphicsCompatForm : Form {
         // Mode & Arch tags right beside status pill
         string modeTag = CompatManager.GetModeShortLabel(item.Mode);
         string archTag = (item.Arch == PeArch.X64) ? "64位" : (item.Arch == PeArch.X86 ? "32位" : "未知");
-        string metaText = archTag + " · " + (string.IsNullOrEmpty(item.DetectedApi) ? "DX" : item.DetectedApi) + "  |  " + modeTag;
+        string metaText = archTag + " / " + (string.IsNullOrEmpty(item.DetectedApi) ? "DX" : item.DetectedApi) + "  |  " + modeTag;
         int metaW = S(240);
         Rectangle metaRect = new Rectangle(badgeRect.X - metaW - S(12), e.Bounds.Y + S(12), metaW, e.Bounds.Height - S(24));
         TextRenderer.DrawText(g, metaText, fontSmall, metaRect, theme.AccentText, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
@@ -1279,9 +1279,9 @@ public class GraphicsCompatForm : Form {
         string modeDesc = nativeActive ? "原生 Freedreno" : "Zink 转译";
         string dll64 = string.IsNullOrEmpty(st.CurrentOgl64) ? "未检测到" : st.CurrentOgl64;
         if (!st.HasNativeFreedreno64) {
-            lblOglStatus.Text = string.Format("当前: {0} ({1}) · 原生 Freedreno 未安装", modeDesc, dll64);
+            lblOglStatus.Text = string.Format("当前: {0} ({1})，原生 Freedreno 未安装", modeDesc, dll64);
         } else {
-            lblOglStatus.Text = string.Format("当前: {0} ({1}) · 新开 OpenGL 程序生效", modeDesc, dll64);
+            lblOglStatus.Text = string.Format("当前: {0} ({1})，新开 OpenGL 程序生效", modeDesc, dll64);
         }
         StyleButton(btnOglZink, !nativeActive, false, !string.IsNullOrEmpty(st.AdapterKeyPath));
         StyleButton(btnOglNative, nativeActive, false, !string.IsNullOrEmpty(st.AdapterKeyPath) && st.HasNativeFreedreno64);
@@ -1652,7 +1652,7 @@ class RunningProcessPickerForm : Form {
             Rectangle rTag = new Rectangle(e.Bounds.Right - S(180), e.Bounds.Y + S(6), S(170), S(24));
             Rectangle r2 = new Rectangle(e.Bounds.X + S(10), e.Bounds.Y + S(32), e.Bounds.Width - S(20), S(20));
             TextRenderer.DrawText(e.Graphics, head, fontBold, r1, theme.TextPrimary, TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-            TextRenderer.DrawText(e.Graphics, arch + " · " + tag, fontSmall, rTag, c.IsRecommendedOldDx ? theme.OkText : theme.TextMuted, TextFormatFlags.Right | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(e.Graphics, arch + " / " + tag, fontSmall, rTag, c.IsRecommendedOldDx ? theme.OkText : theme.TextMuted, TextFormatFlags.Right | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             TextRenderer.DrawText(e.Graphics, c.ExePath, fontSmall, r2, theme.TextMuted, TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         };
         list.DoubleClick += (s, e) => ConfirmPick();

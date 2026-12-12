@@ -877,9 +877,9 @@ class ShengSurfaceMode : NativeWindow {
     static string EmitModeLabel(int emit) {
         switch (emit) {
             case 0: return "内屏直显";
-            case 1: return "仅外接屏 · 触摸板";
+            case 1: return "仅外接屏 (触摸板)";
             case 2: return "已关闭/熄屏";
-            case 3: return "仅外接屏 · 数位板";
+            case 3: return "仅外接屏 (数位板)";
             default: return "未知(" + emit + ")";
         }
     }
@@ -967,11 +967,15 @@ class ShengSurfaceMode : NativeWindow {
     ShengGraphicsCompat.GraphicsCompatForm gfxForm;
     readonly ToolStripMenuItem menuFpsHud;
     readonly ToolStripMenuItem itemHudEnable;
+    readonly ToolStripMenuItem itemHudDark;
+    readonly ToolStripMenuItem itemHudLock;
+    readonly ToolStripMenuItem itemHudResetPos;
     readonly ToolStripMenuItem itemHudApi;
     readonly ToolStripMenuItem itemHudFrameStats;
     readonly ToolStripMenuItem itemHudGpuCpu;
     readonly ToolStripMenuItem itemHudGraph;
     readonly ToolStripMenuItem itemHudSystem;
+    bool keepMenuOpenOnHudToggle;
     ShengFpsHud.FpsHudConfig hudCfg;
     ShengFpsHud.FpsHudForm hudForm;
     readonly ToolStripMenuItem[] boldHeaders;
@@ -1190,7 +1194,7 @@ class ShengSurfaceMode : NativeWindow {
         menuPerfMode = new ToolStripMenuItem("性能与温控: 检测中...");
         string[] perfLabels = new string[] {
             "满血性能 (3.19 GHz)",
-            "冷静均衡 (2.73 GHz · 降温)",
+            "冷静均衡 (2.73 GHz 降温)",
             "静音省电 (2.34 GHz)"
         };
         for (int i = 0; i < PerfCapPresets.Length; i++) {
@@ -1203,7 +1207,7 @@ class ShengSurfaceMode : NativeWindow {
         var touchTitle = new ToolStripMenuItem("触控屏") { Enabled = false };
         itemTouchHighResp = new ToolStripMenuItem("触控高响应（防休眠常驻）", null, (s, e) => ToggleTouchHighResp());
 
-        var extTitle = new ToolStripMenuItem("外接显示器 · 副屏模式（仅第二屏幕时生效）") { Enabled = false };
+        var extTitle = new ToolStripMenuItem("外接显示器副屏模式（仅第二屏幕时生效）") { Enabled = false };
         itemOff = new ToolStripMenuItem("关闭触控与手写笔", null, (s, e) => SelectMode(0));
         itemTouchpad = new ToolStripMenuItem("触摸板模式", null, (s, e) => SelectMode(1));
         itemPen = new ToolStripMenuItem("数位板模式（防误触 + 等比映射）", null, (s, e) => SelectMode(2));
@@ -1262,20 +1266,39 @@ class ShengSurfaceMode : NativeWindow {
         itemGraphicsCompat = new ToolStripMenuItem("打开图形与游戏加速中心", null, (s, e) => OpenGraphicsCompatWindow());
 
         hudCfg = ShengFpsHud.FpsHudConfig.Load();
-        menuFpsHud = new ToolStripMenuItem("性能监控浮窗 (OSD)");
-        itemHudEnable = new ToolStripMenuItem("开启左上角 FPS 浮窗", null, (s, e) => ToggleFpsHudEnabled());
-        itemHudApi = new ToolStripMenuItem("显示渲染 API (DX11/Vulkan/OGL)", null, (s, e) => ToggleFpsHudOption(0));
-        itemHudFrameStats = new ToolStripMenuItem("显示 1% Low 与帧时间", null, (s, e) => ToggleFpsHudOption(1));
-        itemHudGpuCpu = new ToolStripMenuItem("显示 GPU / CPU 帧耗时", null, (s, e) => ToggleFpsHudOption(2));
-        itemHudGraph = new ToolStripMenuItem("显示实时帧时间曲线图", null, (s, e) => ToggleFpsHudOption(3));
-        itemHudSystem = new ToolStripMenuItem("显示 CPU / 内存 / 电池功耗", null, (s, e) => ToggleFpsHudOption(4));
+        menuFpsHud = new ToolStripMenuItem("性能监控浮窗");
+        itemHudEnable = new ToolStripMenuItem("开启性能监控浮窗", null, (s, e) => ToggleFpsHudOption(10));
+        itemHudDark = new ToolStripMenuItem("深色外观", null, (s, e) => ToggleFpsHudOption(11));
+        itemHudLock = new ToolStripMenuItem("锁定位置（防误触穿透）", null, (s, e) => ToggleFpsHudOption(12));
+        itemHudResetPos = new ToolStripMenuItem("重置位置到左上角", null, (s, e) => ResetFpsHudPosition());
+        itemHudApi = new ToolStripMenuItem("显示图形接口 (DX/Vulkan/OGL)", null, (s, e) => ToggleFpsHudOption(0));
+        itemHudFrameStats = new ToolStripMenuItem("显示帧时间与最低帧", null, (s, e) => ToggleFpsHudOption(1));
+        itemHudGpuCpu = new ToolStripMenuItem("显示 GPU / CPU 单帧耗时", null, (s, e) => ToggleFpsHudOption(2));
+        itemHudGraph = new ToolStripMenuItem("显示帧率波动曲线", null, (s, e) => ToggleFpsHudOption(3));
+        itemHudSystem = new ToolStripMenuItem("显示硬件占用与电池功耗", null, (s, e) => ToggleFpsHudOption(4));
         menuFpsHud.DropDownItems.Add(itemHudEnable);
+        menuFpsHud.DropDownItems.Add(itemHudDark);
+        menuFpsHud.DropDownItems.Add(itemHudLock);
+        menuFpsHud.DropDownItems.Add(itemHudResetPos);
         menuFpsHud.DropDownItems.Add(new ToolStripSeparator());
         menuFpsHud.DropDownItems.Add(itemHudApi);
         menuFpsHud.DropDownItems.Add(itemHudFrameStats);
         menuFpsHud.DropDownItems.Add(itemHudGpuCpu);
         menuFpsHud.DropDownItems.Add(itemHudGraph);
         menuFpsHud.DropDownItems.Add(itemHudSystem);
+        // Keep submenu and parent tray menu open while toggling multiple HUD switches in one go
+        menuFpsHud.DropDown.Closing += (s, e) => {
+            if (e.CloseReason == ToolStripDropDownCloseReason.ItemClicked) {
+                keepMenuOpenOnHudToggle = true;
+                e.Cancel = true;
+            }
+        };
+        menu.Closing += (s, e) => {
+            if (keepMenuOpenOnHudToggle && e.CloseReason == ToolStripDropDownCloseReason.ItemClicked) {
+                keepMenuOpenOnHudToggle = false;
+                e.Cancel = true;
+            }
+        };
 
         var itemExit = new ToolStripMenuItem("退出", null, (s, e) => {
             if (hudForm != null && !hudForm.IsDisposed) { hudForm.Dispose(); hudForm = null; }
@@ -1631,14 +1654,23 @@ class ShengSurfaceMode : NativeWindow {
         }
     }
 
-    void ToggleFpsHudEnabled() {
-        hudCfg.Enabled = !hudCfg.Enabled;
-        hudCfg.Save();
-        SyncFpsHudState();
+    void ResetFpsHudPosition() {
+        keepMenuOpenOnHudToggle = true;
+        if (hudForm != null && !hudForm.IsDisposed) {
+            hudForm.ResetPosition();
+        } else {
+            hudCfg.PosX = -1;
+            hudCfg.PosY = -1;
+            hudCfg.Save();
+        }
     }
 
     void ToggleFpsHudOption(int which) {
-        if (which == 0) hudCfg.ShowApi = !hudCfg.ShowApi;
+        keepMenuOpenOnHudToggle = true;
+        if (which == 10) hudCfg.Enabled = !hudCfg.Enabled;
+        else if (which == 11) hudCfg.IsDark = !hudCfg.IsDark;
+        else if (which == 12) hudCfg.Locked = !hudCfg.Locked;
+        else if (which == 0) hudCfg.ShowApi = !hudCfg.ShowApi;
         else if (which == 1) hudCfg.ShowFrameStats = !hudCfg.ShowFrameStats;
         else if (which == 2) hudCfg.ShowGpuCpuMs = !hudCfg.ShowGpuCpuMs;
         else if (which == 3) hudCfg.ShowGraph = !hudCfg.ShowGraph;
@@ -1656,8 +1688,10 @@ class ShengSurfaceMode : NativeWindow {
 
     void SyncFpsHudState() {
         if (hudCfg == null) hudCfg = ShengFpsHud.FpsHudConfig.Load();
-        menuFpsHud.Text = hudCfg.Enabled ? "性能监控浮窗 (OSD: 已开启)" : "性能监控浮窗 (OSD: 已关闭)";
+        menuFpsHud.Text = hudCfg.Enabled ? "性能监控浮窗 (已开启)" : "性能监控浮窗 (已关闭)";
         itemHudEnable.Checked = hudCfg.Enabled;
+        itemHudDark.Checked = hudCfg.IsDark;
+        itemHudLock.Checked = hudCfg.Locked;
         itemHudApi.Checked = hudCfg.ShowApi;
         itemHudFrameStats.Checked = hudCfg.ShowFrameStats;
         itemHudGpuCpu.Checked = hudCfg.ShowGpuCpuMs;
@@ -1762,12 +1796,12 @@ class ShengSurfaceMode : NativeWindow {
         string tip;
         if (lastDriverOk) {
             tip = lastKbdPresent
-                ? string.Format("小米平板 6S Pro 助手 · {0} | 背光 {1}", ModeLabel(currentMode), KbdBacklightLabel(lastKbdLevel))
-                : string.Format("小米平板 6S Pro 助手 · {0}", ModeLabel(currentMode));
+                ? string.Format("小米平板 6S Pro 助手 ({0} | 背光 {1})", ModeLabel(currentMode), KbdBacklightLabel(lastKbdLevel))
+                : string.Format("小米平板 6S Pro 助手 ({0})", ModeLabel(currentMode));
         } else {
             tip = lastKbdPresent
-                ? string.Format("小米平板 6S Pro 助手 · 背光 {0}", KbdBacklightLabel(lastKbdLevel))
-                : "小米平板 6S Pro 助手 · 等待驱动";
+                ? string.Format("小米平板 6S Pro 助手 (背光 {0})", KbdBacklightLabel(lastKbdLevel))
+                : "小米平板 6S Pro 助手 (等待驱动)";
         }
         tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
     }
@@ -1850,7 +1884,7 @@ class ShengSurfaceMode : NativeWindow {
             statusItem.Text = "状态: " + EmitModeLabel(activeEmit);
             if (dpSecond) {
                 areaItem.Text = string.Format(CultureInfo.InvariantCulture,
-                    "外接屏 {0}x{1} · 数位板有效区 {2:F1}x{3:F1}mm", w, h, wMm, hMm);
+                    "外接屏 {0}x{1}  数位板有效区 {2:F1}x{3:F1}mm", w, h, wMm, hMm);
             } else {
                 areaItem.Text = string.Format(CultureInfo.InvariantCulture,
                     "当前屏幕 {0}x{1} (仅外接屏时按「{2}」生效)", w, h, ModeLabel(currentMode));

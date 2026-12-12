@@ -1,4 +1,4 @@
-// FpsHudForm.cs - Lightweight MSI Afterburner-style top-left click-through FPS & Telemetry OSD
+// FpsHudForm.cs - Lightweight MSI Afterburner-style draggable & lockable FPS/Telemetry OSD
 // Powered by Intel PresentMon ETW (zero DLL injection, works across DX9/11/12, Vulkan, OpenGL, ARM64/x64/x86).
 // Compatible with .NET Framework 4.x C# 5.0 (csc.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll).
 
@@ -13,6 +13,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using ShengAudioEq;
 
 namespace ShengFpsHud {
 
@@ -20,10 +21,14 @@ public class FpsHudConfig {
     const string RegSubKey = @"Software\WinSheng\SurfaceMode";
 
     public bool Enabled = false;
-    public bool ShowApi = true;          // D3D11 / D3D12 / VULKAN / OGL / D3D9
+    public bool IsDark = false;          // Default Light theme
+    public bool Locked = false;          // false = mouse/touch draggable; true = click-through locked
+    public int PosX = -1;                // -1 = default top-left
+    public int PosY = -1;
+    public bool ShowApi = true;          // DX12 / DX11 / DX10 / DX9 / DX8 / DX7 / VULKAN / OGL
     public bool ShowFrameStats = true;   // 1% Low + Frametime ms
-    public bool ShowGpuCpuMs = true;     // GPU ms / CPU ms + PresentMode (iFlip/Copy)
-    public bool ShowGraph = true;        // Live Frametime Graph (Afterburner signature)
+    public bool ShowGpuCpuMs = true;     // GPU ms / CPU ms + PresentMode
+    public bool ShowGraph = true;        // Live Frametime Graph
     public bool ShowSystem = true;       // CPU% + RAM + Battery % & Wattage (W) + Perf tier
 
     static bool ReadBool(RegistryKey k, string name, bool defVal) {
@@ -33,11 +38,22 @@ public class FpsHudConfig {
         return defVal;
     }
 
+    static int ReadInt(RegistryKey k, string name, int defVal) {
+        if (k == null) return defVal;
+        object v = k.GetValue(name);
+        if (v is int) return (int)v;
+        return defVal;
+    }
+
     public static FpsHudConfig Load() {
         var c = new FpsHudConfig();
         try {
             using (var k = Registry.CurrentUser.OpenSubKey(RegSubKey)) {
                 c.Enabled = ReadBool(k, "FpsHudEnabled", false);
+                c.IsDark = ReadBool(k, "FpsHudIsDark", false);
+                c.Locked = ReadBool(k, "FpsHudLocked", false);
+                c.PosX = ReadInt(k, "FpsHudPosX", -1);
+                c.PosY = ReadInt(k, "FpsHudPosY", -1);
                 c.ShowApi = ReadBool(k, "FpsHudShowApi", true);
                 c.ShowFrameStats = ReadBool(k, "FpsHudShowFrameStats", true);
                 c.ShowGpuCpuMs = ReadBool(k, "FpsHudShowGpuCpuMs", true);
@@ -53,6 +69,10 @@ public class FpsHudConfig {
             using (var k = Registry.CurrentUser.CreateSubKey(RegSubKey)) {
                 if (k != null) {
                     k.SetValue("FpsHudEnabled", Enabled ? 1 : 0, RegistryValueKind.DWord);
+                    k.SetValue("FpsHudIsDark", IsDark ? 1 : 0, RegistryValueKind.DWord);
+                    k.SetValue("FpsHudLocked", Locked ? 1 : 0, RegistryValueKind.DWord);
+                    k.SetValue("FpsHudPosX", PosX, RegistryValueKind.DWord);
+                    k.SetValue("FpsHudPosY", PosY, RegistryValueKind.DWord);
                     k.SetValue("FpsHudShowApi", ShowApi ? 1 : 0, RegistryValueKind.DWord);
                     k.SetValue("FpsHudShowFrameStats", ShowFrameStats ? 1 : 0, RegistryValueKind.DWord);
                     k.SetValue("FpsHudShowGpuCpuMs", ShowGpuCpuMs ? 1 : 0, RegistryValueKind.DWord);
@@ -67,6 +87,7 @@ public class FpsHudConfig {
 public class FpsHudForm : Form {
     const string PresentMonPath = @"C:\WinSheng\tools\PresentMon.exe";
 
+    const int GWL_EXSTYLE = -20;
     const int WS_EX_TRANSPARENT = 0x00000020;
     const int WS_EX_TOOLWINDOW = 0x00000080;
     const int WS_EX_TOPMOST = 0x00000008;
@@ -80,6 +101,7 @@ public class FpsHudForm : Form {
     const uint SWP_NOSIZE = 0x0001;
     const uint SWP_NOMOVE = 0x0002;
     const uint SWP_NOACTIVATE = 0x0010;
+    const uint SWP_FRAMECHANGED = 0x0020;
     const uint SWP_SHOWWINDOW = 0x0040;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -98,7 +120,6 @@ public class FpsHudForm : Form {
         public ulong ullAvailExtendedVirtual;
     }
 
-    // SYSTEM_BATTERY_STATE (InformationLevel = 5)
     [StructLayout(LayoutKind.Sequential)]
     struct SYSTEM_BATTERY_STATE {
         public byte AcOnLine;
@@ -109,10 +130,26 @@ public class FpsHudForm : Form {
         public byte Tag;
         public uint MaxCapacity;
         public uint RemainingCapacity;
-        public int Rate; // mW (negative = discharging, positive = charging)
+        public int Rate;
         public uint EstimatedTime;
         public uint DefaultAlert1;
         public uint DefaultAlert2;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct MODULEENTRY32W {
+        public uint dwSize;
+        public uint th32ModuleID;
+        public uint th32ProcessID;
+        public uint GlblcntUsage;
+        public uint ProccntUsage;
+        public IntPtr modBaseAddr;
+        public uint modBaseSize;
+        public IntPtr hModule;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+        public string szModule;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExePath;
     }
 
     [DllImport("user32.dll")]
@@ -123,6 +160,18 @@ public class FpsHudForm : Form {
 
     [DllImport("user32.dll")]
     static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLong")]
+    static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr")]
+    static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLong")]
+    static extern int SetWindowLong32(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtr")]
+    static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
 
     [DllImport("kernel32.dll")]
     static extern bool GetSystemTimes(out FILETIME idleTime, out FILETIME kernelTime, out FILETIME userTime);
@@ -155,22 +204,6 @@ public class FpsHudForm : Form {
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     static extern bool Module32NextW(IntPtr hSnapshot, ref MODULEENTRY32W lpme);
 
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    struct MODULEENTRY32W {
-        public uint dwSize;
-        public uint th32ModuleID;
-        public uint th32ProcessID;
-        public uint GlblcntUsage;
-        public uint ProccntUsage;
-        public IntPtr modBaseAddr;
-        public uint modBaseSize;
-        public IntPtr hModule;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
-        public string szModule;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
-        public string szExePath;
-    }
-
     const uint TH32CS_SNAPMODULE = 0x00000008;
     const uint TH32CS_SNAPMODULE32 = 0x00000010;
     const uint PROCESS_QUERY_INFORMATION = 0x0400;
@@ -201,6 +234,11 @@ public class FpsHudForm : Form {
     System.Windows.Forms.Timer uiTimer;
     int tickCounter;
 
+    // Drag state (works smoothly for mouse & direct finger touch without stealing focus)
+    bool dragging;
+    Point dragStartScreen;
+    Point dragStartForm;
+
     // Cached per-PID API detection
     int cachedApiPid;
     long cachedApiTick;
@@ -224,7 +262,7 @@ public class FpsHudForm : Form {
     double snapGpuMs;
     double snapCpuMs;
     string snapApp = "等待画面";
-    string snapApi = "DXGI";
+    string snapApi = "IDLE";
     string snapMode = "";
     bool hasLiveFrames;
     bool pmMissing;
@@ -235,6 +273,15 @@ public class FpsHudForm : Form {
     int S(int px) { return Math.Max(1, (int)Math.Round(px * uiScale)); }
 
     public FpsHudConfig Config { get { return cfg; } }
+
+    static long GetExStyle(IntPtr h) {
+        return IntPtr.Size == 8 ? GetWindowLongPtr64(h, GWL_EXSTYLE).ToInt64() : (long)GetWindowLong32(h, GWL_EXSTYLE);
+    }
+
+    static void SetExStyle(IntPtr h, long ex) {
+        if (IntPtr.Size == 8) SetWindowLongPtr64(h, GWL_EXSTYLE, new IntPtr(ex));
+        else SetWindowLong32(h, GWL_EXSTYLE, (int)ex);
+    }
 
     public FpsHudForm(uint dpi, FpsHudConfig config, Func<string> getPerfTag) {
         uiScale = Math.Max(1.0f, dpi / 96.0f);
@@ -247,8 +294,8 @@ public class FpsHudForm : Form {
         TopMost = true;
         DoubleBuffered = true;
         AutoScaleMode = AutoScaleMode.None;
-        BackColor = Color.FromArgb(15, 19, 26);
-        Opacity = 0.88;
+        Opacity = 0.92;
+        Cursor = cfg.Locked ? Cursors.Default : Cursors.SizeAll;
 
         fontBig = new Font("Consolas", Math.Max(15f, 16.5f * uiScale), FontStyle.Bold, GraphicsUnit.Pixel);
         fontApi = new Font("Consolas", Math.Max(11.5f, 12.2f * uiScale), FontStyle.Bold, GraphicsUnit.Pixel);
@@ -256,7 +303,7 @@ public class FpsHudForm : Form {
         fontVal = new Font("Consolas", Math.Max(11.5f, 12.5f * uiScale), FontStyle.Bold, GraphicsUnit.Pixel);
         fontSub = new Font("Microsoft YaHei UI", Math.Max(10.5f, 11f * uiScale), FontStyle.Regular, GraphicsUnit.Pixel);
 
-        ApplyBounds();
+        ApplyBounds(false);
 
         uiTimer = new System.Windows.Forms.Timer();
         uiTimer.Interval = 400;
@@ -268,9 +315,26 @@ public class FpsHudForm : Form {
     protected override CreateParams CreateParams {
         get {
             CreateParams cp = base.CreateParams;
-            cp.ExStyle |= WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+            cp.ExStyle |= WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+            if (cfg != null && cfg.Locked) cp.ExStyle |= WS_EX_TRANSPARENT;
             return cp;
         }
+    }
+
+    protected override void OnHandleCreated(EventArgs e) {
+        base.OnHandleCreated(e);
+        TouchInputHelper.EnableDirectTouch(Handle);
+        SyncClickThroughStyle();
+    }
+
+    void SyncClickThroughStyle() {
+        if (!IsHandleCreated) return;
+        long ex = GetExStyle(Handle);
+        if (cfg.Locked) ex |= WS_EX_TRANSPARENT;
+        else ex &= ~((long)WS_EX_TRANSPARENT);
+        SetExStyle(Handle, ex);
+        SetWindowPos(Handle, HWND_TOPMOST, Left, Top, Width, Height, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED);
+        Cursor = cfg.Locked ? Cursors.Default : Cursors.SizeAll;
     }
 
     protected override void WndProc(ref Message m) {
@@ -278,33 +342,100 @@ public class FpsHudForm : Form {
             m.Result = new IntPtr(MA_NOACTIVATE);
             return;
         }
-        if (m.Msg == WM_NCHITTEST) {
+        if (m.Msg == WM_NCHITTEST && cfg != null && cfg.Locked) {
             m.Result = new IntPtr(HTTRANSPARENT);
             return;
         }
         base.WndProc(ref m);
     }
 
+    protected override void OnMouseDown(MouseEventArgs e) {
+        base.OnMouseDown(e);
+        if (cfg.Locked || e.Button != MouseButtons.Left) return;
+        dragging = true;
+        dragStartScreen = Cursor.Position;
+        dragStartForm = Location;
+        Capture = true;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e) {
+        base.OnMouseMove(e);
+        if (!dragging || cfg.Locked) return;
+        Point cur = Cursor.Position;
+        int nx = dragStartForm.X + (cur.X - dragStartScreen.X);
+        int ny = dragStartForm.Y + (cur.Y - dragStartScreen.Y);
+        Point clamped = ClampToScreen(nx, ny, Width, Height);
+        Location = clamped;
+        if (IsHandleCreated) {
+            SetWindowPos(Handle, HWND_TOPMOST, clamped.X, clamped.Y, Width, Height, SWP_NOACTIVATE | SWP_NOSIZE);
+        }
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e) {
+        base.OnMouseUp(e);
+        if (!dragging) return;
+        dragging = false;
+        Capture = false;
+        cfg.PosX = Left;
+        cfg.PosY = Top;
+        cfg.Save();
+    }
+
+    Point ClampToScreen(int x, int y, int w, int h) {
+        Rectangle bounds = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.Bounds : new Rectangle(0, 0, 1920, 1080);
+        int minX = bounds.Left + S(4);
+        int minY = bounds.Top + S(4);
+        int maxX = Math.Max(minX, bounds.Right - w - S(4));
+        int maxY = Math.Max(minY, bounds.Bottom - h - S(4));
+        return new Point(Math.Max(minX, Math.Min(maxX, x)), Math.Max(minY, Math.Min(maxY, y)));
+    }
+
     public void ApplyConfig(FpsHudConfig updated) {
         if (updated != null) cfg = updated;
-        ApplyBounds();
+        ApplyBounds(false);
+        SyncClickThroughStyle();
         Invalidate();
     }
 
-    void ApplyBounds() {
-        int h = S(10) + S(24); // Top padding + Row 1 (API + FPS + 1%L/ms)
-        if (cfg.ShowGpuCpuMs) h += S(21);
-        if (cfg.ShowGraph) h += S(30);
-        if (cfg.ShowSystem) h += S(21);
+    public void ResetPosition() {
+        cfg.PosX = -1;
+        cfg.PosY = -1;
+        cfg.Save();
+        ApplyBounds(true);
+    }
+
+    void ApplyBounds(bool forceTopLeft) {
+        bool hasMultiRow = cfg.ShowGpuCpuMs || cfg.ShowGraph || cfg.ShowSystem;
+        int gripExtra = cfg.Locked ? 0 : S(8);
+
+        int w;
+        if (hasMultiRow) {
+            w = S(286) + gripExtra;
+        } else if (cfg.ShowFrameStats) {
+            w = (cfg.ShowApi ? S(246) : S(202)) + gripExtra;
+        } else if (cfg.ShowApi) {
+            w = S(138) + gripExtra;
+        } else {
+            // Pure FPS-only ultra-compact pill
+            w = S(92) + gripExtra;
+        }
+
+        int h = S(8) + S(23);
+        if (cfg.ShowGpuCpuMs) h += S(20);
+        if (cfg.ShowGraph) h += S(29);
+        if (cfg.ShowSystem) h += S(20);
         h += S(6);
 
-        int w = (cfg.ShowGpuCpuMs || cfg.ShowSystem || cfg.ShowGraph) ? S(296)
-            : (cfg.ShowFrameStats ? S(254) : S(148));
-
         Size = new Size(w, h);
+
         Rectangle wa = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.Bounds : new Rectangle(0, 0, 1920, 1080);
-        Location = new Point(wa.Left + S(12), wa.Top + S(12));
+        int tx = (!forceTopLeft && cfg.PosX >= 0) ? cfg.PosX : (wa.Left + S(12));
+        int ty = (!forceTopLeft && cfg.PosY >= 0) ? cfg.PosY : (wa.Top + S(12));
+        Location = ClampToScreen(tx, ty, w, h);
         UpdateRoundedRegion();
+        if (IsHandleCreated) {
+            SetWindowPos(Handle, HWND_TOPMOST, Left, Top, Width, Height, SWP_NOACTIVATE);
+        }
     }
 
     void UpdateRoundedRegion() {
@@ -321,7 +452,10 @@ public class FpsHudForm : Form {
     }
 
     public void StartOverlay() {
-        if (running) return;
+        if (running) {
+            ApplyConfig(cfg);
+            return;
+        }
         running = true;
         pmMissing = !File.Exists(PresentMonPath);
         if (!pmMissing) {
@@ -333,6 +467,7 @@ public class FpsHudForm : Form {
         SampleSystemStats();
         uiTimer.Start();
         if (!Visible) Show();
+        SyncClickThroughStyle();
         SetWindowPos(Handle, HWND_TOPMOST, Left, Top, Width, Height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         Invalidate();
     }
@@ -401,7 +536,6 @@ public class FpsHudForm : Form {
                 CloseHandle(hProc);
             }
         }
-        // Fallback: Toolhelp32 snapshot (covers both 64-bit & 32-bit WOW64 modules)
         IntPtr snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, (uint)pid);
         if (snap != IntPtr.Zero && snap != new IntPtr(-1)) {
             try {
@@ -452,18 +586,13 @@ public class FpsHudForm : Form {
             if (hasD9 && !hasD11 && !hasD12 && !hasA740D11 && !hasA740D12) return "DX9";
             if (hasDdraw && !hasD11 && !hasD12 && !hasOgl && !hasVk) return "DX7";
             if (hasA740D12 || hasD12) return "DX12";
-            // Native Vulkan apps load vulkan-1.dll + vulkan_freedreno (plus d3d11 via Turnip WSI shell),
-            // whereas D3D11 apps load adreno740_d3d11umd without vulkan-1.dll.
             if (hasVk && hasVkIcd) return "VULKAN";
             if (hasD10 && !hasD11) return "DX10";
             if (hasA740D11 || hasD11) return "DX11";
             if (hasOgl) return "OGL";
             if (hasVk) return "VULKAN";
         }
-        if (presentRuntime != null) {
-            if (presentRuntime.Equals("D3D9", StringComparison.OrdinalIgnoreCase)) return "DX9";
-            if (presentRuntime.Equals("DXGI", StringComparison.OrdinalIgnoreCase)) return "DX11";
-        }
+        if (presentRuntime != null && presentRuntime.Equals("D3D9", StringComparison.OrdinalIgnoreCase)) return "DX9";
         return "DX11";
     }
 
@@ -524,9 +653,7 @@ public class FpsHudForm : Form {
 
                     lock (dataLock) {
                         samples.Add(sample);
-                        if (samples.Count > 1200) {
-                            samples.RemoveRange(0, samples.Count - 800);
-                        }
+                        if (samples.Count > 1200) samples.RemoveRange(0, samples.Count - 800);
                     }
                 }
                 StopPresentMonProcess();
@@ -537,9 +664,7 @@ public class FpsHudForm : Form {
         }
     }
 
-    static ulong FtToUlong(FILETIME ft) {
-        return (((ulong)ft.High) << 32) | ft.Low;
-    }
+    static ulong FtToUlong(FILETIME ft) { return (((ulong)ft.High) << 32) | ft.Low; }
 
     void SampleSystemStats() {
         try {
@@ -573,7 +698,6 @@ public class FpsHudForm : Form {
                 && sbs.BatteryPresent != 0 && sbs.MaxCapacity > 0) {
                 batPct = Math.Max(0, Math.Min(100, (int)Math.Round(100.0 * sbs.RemainingCapacity / sbs.MaxCapacity)));
                 batCharging = (sbs.Charging != 0);
-                // Rate is mW (unchecked(0x80000000) == unknown)
                 if (sbs.Rate != int.MinValue && Math.Abs(sbs.Rate) <= 150000) {
                     batWatts = sbs.Rate / 1000.0;
                     batHasWatts = true;
@@ -595,7 +719,7 @@ public class FpsHudForm : Form {
         ComputeMetrics();
         Invalidate();
 
-        if ((tickCounter % 5) == 0 && Visible) {
+        if (!dragging && (tickCounter % 5) == 0 && Visible) {
             SetWindowPos(Handle, HWND_TOPMOST, Left, Top, Width, Height, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
         }
     }
@@ -613,15 +737,10 @@ public class FpsHudForm : Form {
             int keepFrom = 0;
             for (int i = 0; i < samples.Count; i++) {
                 long age = unchecked(now - samples[i].TickMs);
-                if (age >= 0 && age <= 1200) {
-                    keepFrom = i;
-                    break;
-                }
+                if (age >= 0 && age <= 1200) { keepFrom = i; break; }
                 keepFrom = i + 1;
             }
-            if (keepFrom > 0 && keepFrom <= samples.Count) {
-                samples.RemoveRange(0, keepFrom);
-            }
+            if (keepFrom > 0 && keepFrom <= samples.Count) samples.RemoveRange(0, keepFrom);
             recent.AddRange(samples);
         }
 
@@ -655,9 +774,7 @@ public class FpsHudForm : Form {
             }
             chosenPid = bestPid;
         }
-        if (chosenPid == 0) {
-            chosenPid = recent[recent.Count - 1].Pid;
-        }
+        if (chosenPid == 0) chosenPid = recent[recent.Count - 1].Pid;
 
         var ftList = new List<double>(128);
         double sumMs = 0, sumGpu = 0, sumCpu = 0;
@@ -699,15 +816,12 @@ public class FpsHudForm : Form {
         snapLow1 = (p99Ms > 0.1) ? Math.Min(snapFps, 1000.0 / p99Ms) : snapFps;
         snapGpuMs = (cntGpu > 0) ? (sumGpu / cntGpu) : -1.0;
         snapCpuMs = (cntCpu > 0) ? (sumCpu / cntCpu) : -1.0;
-        snapApi = string.IsNullOrEmpty(cachedApiName) ? "DXGI" : cachedApiName;
-        if (appName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) {
-            appName = appName.Substring(0, appName.Length - 4);
-        }
+        snapApi = string.IsNullOrEmpty(cachedApiName) ? "DX11" : cachedApiName;
+        if (appName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) appName = appName.Substring(0, appName.Length - 4);
         if (appName.Length > 12) appName = appName.Substring(0, 11) + "…";
         snapApp = string.IsNullOrEmpty(appName) ? "App" : appName;
         snapMode = ShortenPresentMode(pMode);
 
-        // Feed real per-frame samples (up to 48 most recent) into the live frametime sparkline
         graphHistory.Clear();
         int rawStart = Math.Max(0, recent.Count - MaxGraphPoints * 2);
         for (int i = rawStart; i < recent.Count; i++) {
@@ -720,27 +834,47 @@ public class FpsHudForm : Form {
     protected override void OnPaint(PaintEventArgs e) {
         Graphics g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.Clear(Color.FromArgb(15, 19, 26));
 
-        // Signature subtle MSI Afterburner amber accent border
-        using (var pen = new Pen(Color.FromArgb(95, 255, 158, 44), 1f)) {
+        bool dark = cfg.IsDark;
+        Color bgCol = dark ? Color.FromArgb(15, 19, 26) : Color.FromArgb(245, 248, 252);
+        Color bdCol = dark ? Color.FromArgb(95, 255, 158, 44) : Color.FromArgb(202, 214, 229);
+        Color colAmber = dark ? Color.FromArgb(255, 162, 46) : Color.FromArgb(196, 92, 0);
+        Color colCyan = dark ? Color.FromArgb(68, 200, 255) : Color.FromArgb(15, 108, 189);
+        Color colViolet = dark ? Color.FromArgb(186, 154, 255) : Color.FromArgb(109, 64, 204);
+        Color colGreen = dark ? Color.FromArgb(88, 232, 134) : Color.FromArgb(21, 128, 61);
+        Color colRed = dark ? Color.FromArgb(255, 104, 104) : Color.FromArgb(204, 41, 41);
+        Color colMuted = dark ? Color.FromArgb(164, 178, 198) : Color.FromArgb(92, 106, 126);
+        Color colText = dark ? Color.FromArgb(245, 248, 252) : Color.FromArgb(20, 28, 38);
+        Color graphBg = dark ? Color.FromArgb(24, 30, 40) : Color.FromArgb(232, 239, 248);
+        Color graphBd = dark ? Color.FromArgb(46, 58, 76) : Color.FromArgb(205, 218, 234);
+        Color gripCol = dark ? Color.FromArgb(90, 140, 160, 185) : Color.FromArgb(140, 156, 176);
+
+        g.Clear(bgCol);
+        using (var pen = new Pen(bdCol, 1f)) {
             g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
         }
 
-        Color colAmber = Color.FromArgb(255, 162, 46);   // Afterburner orange-amber
-        Color colCyan = Color.FromArgb(68, 200, 255);    // GPU / API cyan
-        Color colViolet = Color.FromArgb(186, 154, 255); // CPU violet
-        Color colGreen = Color.FromArgb(88, 232, 134);   // Smooth green
-        Color colRed = Color.FromArgb(255, 104, 104);    // Low FPS red
-        Color colMuted = Color.FromArgb(164, 178, 198);
-        Color colWhite = Color.FromArgb(245, 248, 252);
         Color colFpsVal = !hasLiveFrames ? colMuted
             : (snapFps >= 55.0 ? colGreen : (snapFps >= 30.0 ? colAmber : colRed));
 
-        int padX = S(10);
-        int y = S(7);
+        int padX = S(9);
+        if (!cfg.Locked) {
+            // Subtle 3-dot drag handle on left edge
+            int gx = S(5);
+            int gyMid = Height / 2;
+            int dot = Math.Max(2, S(2));
+            using (var gb = new SolidBrush(gripCol)) {
+                g.FillEllipse(gb, gx, gyMid - S(5), dot, dot);
+                g.FillEllipse(gb, gx, gyMid - dot / 2, dot, dot);
+                g.FillEllipse(gb, gx, gyMid + S(4), dot, dot);
+            }
+            padX = S(13);
+        }
 
-        // Row 1: [API] FPS + 1%L + Frametime ms
+        int padR = S(9);
+        int y = S(6);
+
+        // Row 1: [API] FPS [+ ms 1%L]
         int x = padX;
         if (cfg.ShowApi) {
             string apiTxt = snapApi;
@@ -748,57 +882,55 @@ public class FpsHudForm : Form {
                 : (apiTxt == "DX11" || apiTxt == "DX12" || apiTxt == "DX10" ? colCyan : colAmber);
             DrawSeg(g, apiTxt, fontApi, apiCol, x, y + S(3));
             Size apiSz = TextRenderer.MeasureText(g, apiTxt, fontApi, new Size(200, 30), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
-            x += Math.Max(S(46), apiSz.Width + S(8));
+            x += Math.Max(S(38), apiSz.Width + S(7));
         } else {
             DrawSeg(g, "FPS", fontApi, colAmber, x, y + S(3));
-            x += S(30);
+            x += S(28);
         }
 
         string fpsTxt = hasLiveFrames ? string.Format(CultureInfo.InvariantCulture, "{0:0}", snapFps) : "--";
         DrawSeg(g, fpsTxt, fontBig, colFpsVal, x, y - S(1));
         Size fpsSz = TextRenderer.MeasureText(g, fpsTxt, fontBig, new Size(100, 30), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
-        x += Math.Max(S(32), fpsSz.Width + S(4));
+        x += Math.Max(S(26), fpsSz.Width + S(4));
         if (cfg.ShowApi) {
             DrawSeg(g, "FPS", fontLabel, colAmber, x, y + S(3));
-            x += S(28);
+            x += S(26);
         }
 
         if (cfg.ShowFrameStats) {
             string stTxt = hasLiveFrames
-                ? string.Format(CultureInfo.InvariantCulture, "{0:0.0}ms  1%L {1:0}", snapFrameMs, snapLow1)
-                : "-- ms  1%L --";
-            Rectangle rSt = new Rectangle(x, y + S(2), Width - x - padX, S(20));
-            TextRenderer.DrawText(g, stTxt, fontVal, rSt, colWhite,
+                ? string.Format(CultureInfo.InvariantCulture, "{0:0.0}ms  \u4F4E\u5E27 {1:0}", snapFrameMs, snapLow1)
+                : "--ms  \u4F4E\u5E27 --";
+            Rectangle rSt = new Rectangle(x, y + S(2), Math.Max(10, Width - x - padR), S(20));
+            TextRenderer.DrawText(g, stTxt, fontSub, rSt, colText,
                 TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         }
-        y += S(24);
+        y += S(23);
 
-        // Row 2: GPU ms | CPU ms | App · PresentMode
+        // Row 2: GPU ms | CPU ms | App name (clean, no cryptic Copy/Flip tags)
         if (cfg.ShowGpuCpuMs) {
             string gpuStr = (hasLiveFrames && snapGpuMs >= 0) ? string.Format(CultureInfo.InvariantCulture, "{0:0.0}ms", snapGpuMs) : "--";
             string cpuStr = (hasLiveFrames && snapCpuMs >= 0) ? string.Format(CultureInfo.InvariantCulture, "{0:0.0}ms", snapCpuMs) : "--";
             DrawSeg(g, "GPU", fontLabel, colCyan, padX, y);
-            DrawSeg(g, gpuStr, fontVal, colWhite, padX + S(28), y);
-            DrawSeg(g, "CPU", fontLabel, colViolet, padX + S(82), y);
-            DrawSeg(g, cpuStr, fontVal, colWhite, padX + S(110), y);
+            DrawSeg(g, gpuStr, fontVal, colText, padX + S(26), y);
+            DrawSeg(g, "CPU", fontLabel, colViolet, padX + S(78), y);
+            DrawSeg(g, cpuStr, fontVal, colText, padX + S(104), y);
 
-            string rightTag = string.IsNullOrEmpty(snapMode) ? snapApp : (snapApp + "·" + snapMode);
-            Rectangle rApp = new Rectangle(padX + S(162), y - S(1), Width - (padX + S(168)), S(18));
-            TextRenderer.DrawText(g, rightTag, fontSub, rApp, colMuted,
+            Rectangle rApp = new Rectangle(padX + S(152), y - S(1), Math.Max(10, Width - (padX + S(152)) - padR), S(18));
+            TextRenderer.DrawText(g, snapApp, fontSub, rApp, colMuted,
                 TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-            y += S(21);
+            y += S(20);
         }
 
         // Row 3: Live Frametime Graph (0..33.3ms)
         if (cfg.ShowGraph) {
-            Rectangle gr = new Rectangle(padX, y + S(1), Width - padX * 2, S(24));
-            using (var bg = new SolidBrush(Color.FromArgb(24, 30, 40))) g.FillRectangle(bg, gr);
-            using (var bd = new Pen(Color.FromArgb(46, 58, 76), 1f)) g.DrawRectangle(bd, gr);
+            Rectangle gr = new Rectangle(padX, y + S(1), Math.Max(20, Width - padX - padR), S(23));
+            using (var bg = new SolidBrush(graphBg)) g.FillRectangle(bg, gr);
+            using (var bd = new Pen(graphBd, 1f)) g.DrawRectangle(bd, gr);
 
-            // 16.7ms (60fps) & 8.3ms (120fps) reference lines
             float y60 = gr.Bottom - (float)(16.67 / 33.33) * gr.Height;
             float y120 = gr.Bottom - (float)(8.33 / 33.33) * gr.Height;
-            using (var gp = new Pen(Color.FromArgb(48, 120, 145, 175), 1f)) {
+            using (var gp = new Pen(Color.FromArgb(dark ? 48 : 85, 120, 145, 175), 1f)) {
                 gp.DashStyle = DashStyle.Dot;
                 g.DrawLine(gp, gr.Left + 1, y60, gr.Right - 1, y60);
                 g.DrawLine(gp, gr.Left + 1, y120, gr.Right - 1, y120);
@@ -818,22 +950,22 @@ public class FpsHudForm : Form {
                     g.DrawLines(lp, pts);
                 }
             }
-            y += S(30);
+            y += S(29);
         }
 
-        // Row 4: System CPU% · RAM · Battery % / Wattage · Perf tier
+        // Row 4: System CPU%  RAM  Battery % / Wattage  Perf tier (zero middle-dots!)
         if (cfg.ShowSystem) {
-            string sysLine = string.Format(CultureInfo.InvariantCulture, "CPU {0,2}% · RAM {1:0.0}G", sysCpuPct, ramUsedGb);
+            string sysLine = string.Format(CultureInfo.InvariantCulture, "CPU {0,2}%  RAM {1:0.0}G", sysCpuPct, ramUsedGb);
             if (batPct >= 0) {
                 if (batHasWatts && Math.Abs(batWatts) >= 0.1) {
                     string wSign = (batCharging || batWatts > 0) ? "+" : "";
-                    sysLine += string.Format(CultureInfo.InvariantCulture, " · {0}% {1}{2:0.0}W", batPct, wSign, batWatts);
+                    sysLine += string.Format(CultureInfo.InvariantCulture, "  {0}% {1}{2:0.0}W", batPct, wSign, batWatts);
                 } else {
-                    sysLine += string.Format(CultureInfo.InvariantCulture, " · {0}%", batPct);
+                    sysLine += string.Format(CultureInfo.InvariantCulture, "  {0}%", batPct);
                 }
             }
-            if (!string.IsNullOrEmpty(perfTag)) sysLine += " · " + perfTag;
-            Rectangle rSys = new Rectangle(padX, y - S(1), Width - padX * 2, S(18));
+            if (!string.IsNullOrEmpty(perfTag)) sysLine += "  " + perfTag;
+            Rectangle rSys = new Rectangle(padX, y - S(1), Math.Max(20, Width - padX - padR), S(18));
             TextRenderer.DrawText(g, sysLine, fontSub, rSys, colMuted,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         }

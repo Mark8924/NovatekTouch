@@ -1503,10 +1503,10 @@ public class EqGraphControl : Control {
             double ld108 = EqEngine.EvalLoudnessDeltaDb(Profile, 108.0, LiveVolumeDb);
             string volTag = (LiveVolumeDb <= -60.0) ? "静音" : string.Format(CultureInfo.InvariantCulture, "音量 {0:0.0} dB", LiveVolumeDb);
             string leftHint = Profile.Active && Profile.LoudnessEnabled
-                ? string.Format(CultureInfo.InvariantCulture, "蓝线: 静态 EQ   ·   青线: 实时等响总曲线（{0}，低频 {1:+0.0;-0.0;0.0} dB）", volTag, ld108)
-                : "拖拽节点调频点/增益 · 滚轮调 Q · 双击开关";
+                ? string.Format(CultureInfo.InvariantCulture, "蓝线: 静态 EQ    青线: 实时等响总曲线（{0}，低频 {1:+0.0;-0.0;0.0} dB）", volTag, ld108)
+                : "拖拽节点调频点/增益，滚轮调 Q，双击开关";
             string hud = Profile.Active
-                ? string.Format(CultureInfo.InvariantCulture, "峰值 {0:+0.0;-0.0;0.0} dB · 前级 {1:+0.0;-0.0;0.0} dB · 高音 -{2} dB", peak, pre, Profile.TweeterTrimDb)
+                ? string.Format(CultureInfo.InvariantCulture, "峰值 {0:+0.0;-0.0;0.0} dB  前级 {1:+0.0;-0.0;0.0} dB  高音 -{2} dB", peak, pre, Profile.TweeterTrimDb)
                 : "原始直出 Bypass（已关闭全部 EQ 与增强）";
             using (var hf = new Font("Microsoft YaHei UI", 11.2f * uiScale, FontStyle.Regular, GraphicsUnit.Pixel))
             using (var hb = new SolidBrush(th.TextSecondary))
@@ -1649,7 +1649,7 @@ public class EqGraphControl : Control {
             if (dragBand >= 0 && dragBand < 10 && Profile.Bands[dragBand] != null) {
                 EqBand db = Profile.Bands[dragBand];
                 PointF pt = BandNodePos(dragBand, r);
-                string tip = string.Format(CultureInfo.InvariantCulture, "B{0} · {1:0} Hz · {2:+0.0;-0.0;0.0} dB · Q {3:0.00}", dragBand + 1, db.FreqHz, db.GainDb, db.Q);
+                string tip = string.Format(CultureInfo.InvariantCulture, "B{0}  {1:0} Hz  {2:+0.0;-0.0;0.0} dB  Q {3:0.00}", dragBand + 1, db.FreqHz, db.GainDb, db.Q);
                 SizeF tsz = g.MeasureString(tip, numFont);
                 float bx = Math.Max(r.Left + 6, Math.Min(r.Right - tsz.Width - 16, pt.X - tsz.Width * 0.5f - 8));
                 float by = Math.Max(r.Top + 6, pt.Y - 36f * uiScale);
@@ -1825,7 +1825,7 @@ public class AudioEqForm : Form {
         double probedVol;
         if (EqEngine.TryGetLiveVolumeDb(out probedVol)) liveVolDb = probedVol;
 
-        Text = "小米平板 6S Pro · 声学等响与 10 段参量调音台";
+        Text = "小米平板 6S Pro 声学等响与 10 段参量调音台";
         ShowIcon = false;
         StartPosition = FormStartPosition.CenterScreen;
         int wantW = Math.Min(S(1060, uiScale), Math.Max(780, wa.Width - 40));
@@ -1972,7 +1972,7 @@ public class AudioEqForm : Form {
         enhanceGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32f));
 
         lblEnhTitle = new Label {
-            Text = "动态等响与声学增强（随音量自适应 · 内核 DSP）",
+            Text = "动态等响与声学增强（随音量自适应，内核 DSP）",
             AutoSize = true, Anchor = AnchorStyles.Left,
             Font = new Font("Microsoft YaHei UI", 11.4f * uiScale, FontStyle.Bold, GraphicsUnit.Pixel)
         };
@@ -2384,7 +2384,7 @@ public class AudioEqForm : Form {
         if (EqEngine.TrySetToDriver(profile, persist, out err)) {
             lblStatus.ForeColor = theme.OkText;
             lblStatus.Text = persist
-                ? string.Format("已实时应用并保存（重启自动生效） · 等响 {0} · 虚拟低音 {1} · 声场 {2} · 高音 -{3} dB",
+                ? string.Format("已实时应用并保存（重启自动生效），等响 {0}，虚拟低音 {1}，声场 {2}，高音 -{3} dB",
                     profile.LoudnessEnabled ? (profile.LoudnessLevel + "/10") : "关",
                     profile.VbassEnabled ? (profile.VbassLevel + "/10") : "关",
                     profile.WideEnabled ? (profile.WideLevel + "/10") : "关",
