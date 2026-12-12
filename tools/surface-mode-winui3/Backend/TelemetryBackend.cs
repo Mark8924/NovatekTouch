@@ -609,9 +609,10 @@ internal sealed class TelemetryBackend {
         else { hasLiveFrames = false; graphHistory.Clear(); }
         string Ms(double ms) => hasLiveFrames && ms >= 0 ? $"{ms:0.0} ms" : "--";
         string power = batPct < 0 ? "电池不可用" : $"{batPct}%";
-        if (batPct >= 0 && batHasWatts)
+        if (batPct >= 0 && batHasWatts) {
             double watts = Math.Abs(batWatts) < 0.05 ? 0.0 : batWatts;
             power += $"  {(batCharging && watts > 0.0 ? "+" : "")}{watts:0.0} W";
+        }
         return new(hasLiveFrames ? $"{snapFps:0} FPS" : "-- FPS",
             hasLiveFrames ? $"低帧 {snapLow1:0}   {snapFrameMs:0.0} ms" : "低帧 --",
             hasLiveFrames ? snapApi : "空闲", $"GPU {Ms(snapGpuMs)}   CPU {Ms(snapCpuMs)}",
