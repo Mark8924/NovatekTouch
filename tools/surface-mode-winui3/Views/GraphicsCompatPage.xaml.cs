@@ -33,8 +33,14 @@ public sealed partial class GraphicsCompatPage : Page
         bool found = !string.IsNullOrEmpty(state.AdapterKeyPath);
         Engine.Text = found ? $"{state.AdapterDesc}    {(state.IsNativeFreedrenoActive ? "原生 Freedreno" : "Zink 转译")}\n" +
             $"64 位    {state.CurrentOgl64}\n32 位    {state.CurrentOgl32}" : "未检测到 Adreno 740 驱动";
+        bool nativeActive = found && state.IsNativeFreedrenoActive;
         Zink.IsEnabled = found && !driverBusy;
         Freedreno.IsEnabled = found && state.HasNativeFreedreno64 && !driverBusy;
+        Zink.Content = (!nativeActive && found ? "✓ " : "") + "Zink 转译 (默认)";
+        Freedreno.Content = (nativeActive ? "✓ " : "") + "原生 Freedreno (实验性)";
+        Style accent = Application.Current.Resources["AccentButtonStyle"] as Style;
+        Zink.Style = (!nativeActive && found) ? accent : null;
+        Freedreno.Style = nativeActive ? accent : null;
         Pack.Text = CompatManager.GetCompatPackVersion();
     }
 

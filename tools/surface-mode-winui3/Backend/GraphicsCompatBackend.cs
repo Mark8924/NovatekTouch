@@ -371,7 +371,7 @@ public static class CompatManager {
     public static string GetCompatPackVersion() {
         string verPath = Path.Combine(CompatRoot, "version.txt");
         try {
-            if (File.Exists(verPath)) return File.ReadAllText(verPath, Encoding.UTF8).Trim();
+            if (File.Exists(verPath)) return File.ReadAllText(verPath, Encoding.UTF8).Trim().Replace("\u00B7", "/");
         } catch {}
         bool hasDxvk = HasDxvkPack();
         bool hasDdraw = HasCncDdrawPack();
