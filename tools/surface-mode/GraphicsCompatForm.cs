@@ -657,13 +657,52 @@ public static class CompatManager {
     }
 
     static readonly string[] ExcludedProcessNames = new string[] {
-        "explorer", "shellexperiencehost", "startmenuexperiencehost", "searchhost",
-        "applicationframehost", "systemsettings", "textinputhost", "taskmgr",
-        "msedge", "chrome", "firefox", "brave", "opera", "code", "devenv",
+        "explorer", "shellexperiencehost", "startmenuexperiencehost", "searchhost", "searchapp", "searchui",
+        "applicationframehost", "systemsettings", "textinputhost", "tabtip", "tabtip32", "ctfmon",
+        "inputpersonalization", "lockapp", "widgets", "widgetboard", "phoneexperiencehost", "crossdeviceresume",
+        "runtimebroker", "dllhost", "sihost", "taskhostw", "smartscreen", "securityhealthsystray",
+        "taskmgr", "msedge", "msedgewebview2", "onedrive", "teams", "ms-teams", "copilot",
+        "xboxpcapp", "gamebar", "chrome", "firefox", "brave", "opera", "code", "devenv",
         "powershell", "pwsh", "cmd", "windowsterminal", "conhost",
         "shengsurfacemode", "m80ppressurebridge", "m80ppenbuttons",
-        "notepad", "mspaint", "calc", "calculatorapp", "snippingtool"
+        "notepad", "mspaint", "calc", "calculatorapp", "snippingtool",
+        "antigravity", "codex"
     };
+
+    static readonly string[] ExcludedPathSubstrings = new string[] {
+        @"\WindowsApps\",
+        @"\Common Files\Microsoft Shared\",
+        @"\Microsoft\Edge",
+        @"\Microsoft OneDrive\",
+        @"\Microsoft Office\",
+        @"\Microsoft VS Code\",
+        @"\Microsoft Visual Studio\",
+        @"\Windows Defender\",
+        @"\Windows Security\",
+        @"\WindowsPowerShell\",
+        @"\PowerShell\",
+        @"\Microsoft.NET\",
+        @"\WinSheng\"
+    };
+
+    static bool IsBuiltInSystemApp(string exePath, bool liveOldDx) {
+        for (int i = 0; i < ExcludedPathSubstrings.Length; i++) {
+            if (exePath.IndexOf(ExcludedPathSubstrings[i], StringComparison.OrdinalIgnoreCase) >= 0) return true;
+        }
+        try {
+            FileVersionInfo fvi = FileVersionInfo.GetVersionInfo(exePath);
+            string prod = fvi.ProductName ?? "";
+            if (prod.IndexOf("Windows", StringComparison.OrdinalIgnoreCase) >= 0
+                && prod.IndexOf("Operating System", StringComparison.OrdinalIgnoreCase) >= 0) {
+                return true;
+            }
+            string comp = fvi.CompanyName ?? "";
+            if (!liveOldDx && comp.IndexOf("Microsoft", StringComparison.OrdinalIgnoreCase) >= 0) {
+                return true;
+            }
+        } catch {}
+        return false;
+    }
 
     public static List<RunningCandidate> ScanRunningProcesses() {
         var result = new List<RunningCandidate>();
@@ -687,7 +726,6 @@ public static class CompatManager {
                 try { exePath = p.MainModule != null ? p.MainModule.FileName : null; } catch {}
                 if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath)) continue;
                 if (exePath.StartsWith(winDir, StringComparison.OrdinalIgnoreCase)) continue;
-                if (exePath.IndexOf(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase) >= 0) continue;
                 if (seenPaths.Contains(exePath)) continue;
 
                 string title = "";
@@ -704,6 +742,7 @@ public static class CompatManager {
                     }
                 } catch {}
 
+                if (IsBuiltInSystemApp(exePath, liveOldDx)) continue;
                 if (string.IsNullOrEmpty(title) && !liveOldDx) continue;
 
                 seenPaths.Add(exePath);
@@ -740,7 +779,8 @@ public class GraphicsCompatForm : Form {
 
     Panel topBar, oglCard, toolbarPanel, actionBar, statusBar;
     Label lblTitle, lblSub, lblOglTitle, lblOglStatus, lblPackBadge, lblActionHint, lblStatus, lblEmptyHint;
-    Button btnTheme, btnRefresh, btnOglZink, btnOglNative;
+    M3PillButton btnTheme;
+    Button btnRefresh, btnOglZink, btnOglNative;
     Button btnAddExe, btnScanProc, btnSyncAll;
     Button btnModeDx9, btnModeDx8, btnModeDdraw;
     Button btnToggleDeploy, btnOpenDir, btnRemove;
@@ -761,6 +801,7 @@ public class GraphicsCompatForm : Form {
 
         Text = "小米平板 6S Pro · 图形与单游戏加速中心";
         StartPosition = FormStartPosition.CenterScreen;
+        ShowIcon = false;
         AutoScaleMode = AutoScaleMode.None;
         FormBorderStyle = FormBorderStyle.Sizable;
         MaximizeBox = true;
@@ -849,9 +890,15 @@ public class GraphicsCompatForm : Form {
         titleStack.Controls.Add(lblTitle, 0, 0);
         titleStack.Controls.Add(lblSub, 0, 1);
 
-        btnTheme = MakeTouchButton("", (s, e) => ToggleTheme());
-        btnTheme.Dock = DockStyle.Fill;
-        btnTheme.Margin = new Padding(S(4), S(6), S(4), S(6));
+        btnTheme = new M3PillButton(uiScale, theme) {
+            Text = isDark ? "浅色" : "深色",
+            VectorIcon = isDark ? 1 : 2,
+            CustomRadius = 5f,
+            Font = fontBody,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(S(4), S(6), S(4), S(6))
+        };
+        btnTheme.Click += (s, e) => ToggleTheme();
 
         btnRefresh = MakeTouchButton("刷新", (s, e) => LoadDataAndRefresh("已刷新驱动状态与游戏目录检测", false));
         btnRefresh.Dock = DockStyle.Fill;
@@ -919,7 +966,7 @@ public class GraphicsCompatForm : Form {
         btnAddExe.Dock = DockStyle.Fill;
         btnAddExe.Margin = new Padding(0, S(4), S(8), S(4));
 
-        btnScanProc = MakeTouchButton("扫描运行中程序...", (s, e) => OnScanRunningProcesses());
+        btnScanProc = MakeTouchButton("扫描运行中程序", (s, e) => OnScanRunningProcesses());
         btnScanProc.Dock = DockStyle.Fill;
         btnScanProc.Margin = new Padding(0, S(4), S(8), S(4));
 
@@ -957,7 +1004,7 @@ public class GraphicsCompatForm : Form {
         listGames.HandleCreated += (s, e) => TouchInputHelper.EnableDirectTouch(listGames.Handle);
 
         lblEmptyHint = new Label {
-            Text = "尚未添加需要单独加速的老游戏\r\n\r\n点击上方「＋ 添加游戏 (.exe)」或「扫描运行中程序...」\r\n工具将自动识别 32/64 位与 DX9 / DX8 / DX7，一键无损部署与还原",
+            Text = "尚未添加需要单独加速的老游戏\r\n\r\n点击上方「＋ 添加游戏 (.exe)」或「扫描运行中程序」\r\n工具将自动识别 32/64 位与 DX9 / DX8 / DX7，一键无损部署与还原",
             Font = fontBody,
             Dock = DockStyle.Fill,
             TextAlign = ContentAlignment.MiddleCenter,
@@ -1153,8 +1200,10 @@ public class GraphicsCompatForm : Form {
         lblActionHint.ForeColor = theme.TextSecondary;
         lblStatus.ForeColor = theme.TextSecondary;
 
-        btnTheme.Text = isDark ? "☀ 浅色" : "🌙 深色";
-        StyleButton(btnTheme, false, false, true);
+        btnTheme.Theme = theme;
+        btnTheme.Text = isDark ? "浅色" : "深色";
+        btnTheme.VectorIcon = isDark ? 1 : 2;
+        btnTheme.Invalidate();
         StyleButton(btnRefresh, false, false, true);
         StyleButton(btnAddExe, true, false, true);
         StyleButton(btnScanProc, false, false, true);
