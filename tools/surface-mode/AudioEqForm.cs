@@ -718,6 +718,195 @@ public static class EqEngine {
     }
 }
 
+static class TouchInputHelper {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern bool SetProp(IntPtr hWnd, string lpString, IntPtr hData);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct GESTURECONFIG {
+        public uint dwID;
+        public uint dwWant;
+        public uint dwBlock;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool SetGestureConfig(IntPtr hWnd, uint dwReserved, uint cIDs, GESTURECONFIG[] pGestureConfig, int cbSize);
+
+    // Disable press-and-hold right-click delay, flicks, and pen tap rings so finger drags are instant 1:1.
+    const int TabletFlags = 0x00000001 | 0x00000008 | 0x00000010 | 0x00010000 | 0x01000000;
+
+    public static void EnableDirectTouch(IntPtr hwnd) {
+        if (hwnd == IntPtr.Zero) return;
+        try { SetProp(hwnd, "MicrosoftTabletPenServiceProperty", new IntPtr(TabletFlags)); } catch {}
+        try {
+            // Block GID_PAN (4), GID_ZOOM (3), GID_ROTATE (5), GID_PRESSANDTAP (7) so Windows never steals drags
+            var cfg = new GESTURECONFIG[] {
+                new GESTURECONFIG { dwID = 0, dwWant = 0, dwBlock = 1 }
+            };
+            SetGestureConfig(hwnd, 0U, (uint)cfg.Length, cfg, Marshal.SizeOf(typeof(GESTURECONFIG)));
+        } catch {}
+    }
+}
+
+public class TouchSlider : Control {
+    int minVal = 0;
+    int maxVal = 100;
+    int val = 0;
+    public int DefaultValue = 0;
+    public bool CenterOrigin = false;
+    public EqTheme Theme;
+    readonly float uiScale;
+    bool dragging;
+    bool hovering;
+
+    public event EventHandler Scroll;
+    public event EventHandler Committed;
+
+    public int Minimum { get { return minVal; } set { minVal = value; if (val < minVal) val = minVal; Invalidate(); } }
+    public int Maximum { get { return maxVal; } set { maxVal = value; if (val > maxVal) val = maxVal; Invalidate(); } }
+    public int Value {
+        get { return val; }
+        set {
+            int c = Math.Max(minVal, Math.Min(maxVal, value));
+            if (val != c) { val = c; Invalidate(); }
+        }
+    }
+
+    public TouchSlider(float scale, EqTheme theme) {
+        uiScale = scale;
+        Theme = theme;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Cursor = Cursors.Hand;
+    }
+
+    protected override void OnHandleCreated(EventArgs e) {
+        base.OnHandleCreated(e);
+        TouchInputHelper.EnableDirectTouch(Handle);
+    }
+
+    float PadX() { return 12f * uiScale; }
+
+    int XToVal(int x) {
+        float pad = PadX();
+        float span = Math.Max(1f, Width - 2f * pad);
+        double t = Math.Max(0.0, Math.Min(1.0, (x - pad) / span));
+        return minVal + (int)Math.Round(t * (maxVal - minVal));
+    }
+
+    float ValToX(int v) {
+        float pad = PadX();
+        float span = Math.Max(1f, Width - 2f * pad);
+        double t = (maxVal > minVal) ? (double)(v - minVal) / (maxVal - minVal) : 0.0;
+        return pad + (float)(t * span);
+    }
+
+    void UpdateFromX(int x) {
+        int next = XToVal(x);
+        if (next != val) {
+            val = next;
+            Invalidate();
+            if (Scroll != null) Scroll(this, EventArgs.Empty);
+        }
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e) {
+        base.OnMouseDown(e);
+        if (!Enabled || e.Button != MouseButtons.Left) return;
+        dragging = true;
+        Capture = true;
+        UpdateFromX(e.X);
+        Invalidate();
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e) {
+        base.OnMouseMove(e);
+        if (dragging && Capture && Enabled) {
+            UpdateFromX(e.X);
+        }
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e) {
+        base.OnMouseUp(e);
+        if (dragging) {
+            dragging = false;
+            Capture = false;
+            Invalidate();
+            if (Committed != null) Committed(this, EventArgs.Empty);
+        }
+    }
+
+    protected override void OnMouseDoubleClick(MouseEventArgs e) {
+        base.OnMouseDoubleClick(e);
+        if (!Enabled) return;
+        int target = Math.Max(minVal, Math.Min(maxVal, DefaultValue));
+        if (target != val) {
+            val = target;
+            Invalidate();
+            if (Scroll != null) Scroll(this, EventArgs.Empty);
+            if (Committed != null) Committed(this, EventArgs.Empty);
+        }
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hovering = true; Invalidate(); }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hovering = false; Invalidate(); }
+
+    protected override void OnPaint(PaintEventArgs e) {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        EqTheme th = Theme ?? EqTheme.CreateDark();
+        using (var bg = new SolidBrush(BackColor)) g.FillRectangle(bg, ClientRectangle);
+
+        float pad = PadX();
+        float cy = Height * 0.5f;
+        float trackH = Math.Max(4f, 5f * uiScale);
+        float x0 = pad;
+        float x1 = Math.Max(x0 + 4f, Width - pad);
+        float vx = ValToX(val);
+
+        Color trackCol = th.IsDark ? Color.FromArgb(54, 66, 88) : Color.FromArgb(204, 214, 228);
+        Color fillCol = Enabled ? th.MainCurve : th.TextMuted;
+
+        // Track background
+        using (var tp = new Pen(trackCol, trackH)) {
+            tp.StartCap = LineCap.Round;
+            tp.EndCap = LineCap.Round;
+            g.DrawLine(tp, x0, cy, x1, cy);
+        }
+
+        // Active fill bar
+        float fx0 = CenterOrigin ? ValToX(0) : x0;
+        if (Math.Abs(vx - fx0) >= 1f) {
+            using (var fp = new Pen(fillCol, trackH)) {
+                fp.StartCap = LineCap.Round;
+                fp.EndCap = LineCap.Round;
+                g.DrawLine(fp, Math.Min(fx0, vx), cy, Math.Max(fx0, vx), cy);
+            }
+        }
+
+        // Center tick for bipolar sliders
+        if (CenterOrigin && minVal < 0 && maxVal > 0) {
+            float zx = ValToX(0);
+            using (var zp = new Pen(th.TextMuted, 1.2f)) {
+                g.DrawLine(zp, zx, cy - 8f * uiScale, zx, cy + 8f * uiScale);
+            }
+        }
+
+        // Thumb + drag halo
+        float r = (dragging ? 9.5f : (hovering ? 8.5f : 7.8f)) * uiScale;
+        if (dragging && Enabled) {
+            using (var halo = new SolidBrush(Color.FromArgb(64, fillCol))) {
+                float hr = r + 5.5f * uiScale;
+                g.FillEllipse(halo, vx - hr, cy - hr, hr * 2f, hr * 2f);
+            }
+        }
+        using (var tb = new SolidBrush(Enabled ? Color.White : trackCol))
+        using (var tp = new Pen(fillCol, 2.2f * uiScale)) {
+            g.FillEllipse(tb, vx - r, cy - r, r * 2f, r * 2f);
+            g.DrawEllipse(tp, vx - r, cy - r, r * 2f, r * 2f);
+        }
+    }
+}
+
 public class EqGraphControl : Control {
     public EqProfile Profile;
     public EqProfile ReferenceProfile;
@@ -751,6 +940,11 @@ public class EqGraphControl : Control {
         uiScale = scale;
         Theme = theme;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+    }
+
+    protected override void OnHandleCreated(EventArgs e) {
+        base.OnHandleCreated(e);
+        TouchInputHelper.EnableDirectTouch(Handle);
     }
 
     RectangleF PlotRect() {
@@ -788,12 +982,11 @@ public class EqGraphControl : Control {
         return new PointF(FreqToX(b.FreqHz, r), DbToY(yDb, r));
     }
 
-    int HitTestBand(Point pt) {
+    int HitTestBand(Point pt, float radiusPx) {
         if (Profile == null) return -1;
         RectangleF r = PlotRect();
-        float hitR = 14f * uiScale;
         int best = -1;
-        float bestD = hitR * hitR;
+        float bestD = radiusPx * radiusPx;
         for (int i = 0; i < 10; i++) {
             EqBand b = Profile.Bands[i];
             if (b == null) continue;
@@ -809,7 +1002,9 @@ public class EqGraphControl : Control {
     protected override void OnMouseDown(MouseEventArgs e) {
         base.OnMouseDown(e);
         if (Profile == null || e.Button != MouseButtons.Left) return;
-        int hit = HitTestBand(e.Location);
+        // Generous finger-friendly hit radius (34px direct, fallback 64px to nearest active node)
+        int hit = HitTestBand(e.Location, 34f * uiScale);
+        if (hit < 0) hit = HitTestBand(e.Location, 64f * uiScale);
         if (hit >= 0) {
             SelectedBand = hit;
             dragBand = hit;
@@ -822,7 +1017,7 @@ public class EqGraphControl : Control {
     protected override void OnMouseDoubleClick(MouseEventArgs e) {
         base.OnMouseDoubleClick(e);
         if (Profile == null) return;
-        int hit = HitTestBand(e.Location);
+        int hit = HitTestBand(e.Location, 34f * uiScale);
         if (hit >= 0) {
             Profile.Bands[hit].Enabled = !Profile.Bands[hit].Enabled;
             Profile.PresetId = 255;
@@ -847,7 +1042,7 @@ public class EqGraphControl : Control {
             if (BandChanged != null) BandChanged(dragBand, false);
             Invalidate();
         } else {
-            int h = HitTestBand(e.Location);
+            int h = HitTestBand(e.Location, 28f * uiScale);
             if (h != hoverBand) {
                 hoverBand = h;
                 Cursor = (h >= 0) ? Cursors.Hand : Cursors.Default;
@@ -1001,11 +1196,17 @@ public class EqGraphControl : Control {
                 if (!b.Enabled && i != SelectedBand) continue;
                 PointF pt = BandNodePos(i, r);
                 bool sel = (i == SelectedBand);
-                bool hov = (i == hoverBand);
-                float rad = (sel || hov ? 10.5f : 8.5f) * uiScale;
+                bool hov = (i == hoverBand || i == dragBand);
+                float rad = (i == dragBand ? 13.0f : (sel || hov ? 11.5f : 9.5f)) * uiScale;
                 Color c = b.Enabled ? BandColors[i % BandColors.Length] : th.TextMuted;
+                if (i == dragBand) {
+                    using (var halo = new SolidBrush(Color.FromArgb(72, c))) {
+                        float hr = rad + 9f * uiScale;
+                        g.FillEllipse(halo, pt.X - hr, pt.Y - hr, hr * 2f, hr * 2f);
+                    }
+                }
                 if (sel) {
-                    using (var ring = new Pen(th.IsDark ? Color.White : Color.FromArgb(20, 28, 40), 2.0f * uiScale)) {
+                    using (var ring = new Pen(th.IsDark ? Color.White : Color.FromArgb(20, 28, 40), 2.2f * uiScale)) {
                         g.DrawEllipse(ring, pt.X - rad - 2f, pt.Y - rad - 2f, (rad + 2f) * 2f, (rad + 2f) * 2f);
                     }
                 }
@@ -1016,6 +1217,21 @@ public class EqGraphControl : Control {
                 SizeF sz = g.MeasureString(txt, numFont);
                 using (var tb = new SolidBrush(th.NodeText)) {
                     g.DrawString(txt, numFont, tb, pt.X - sz.Width * 0.5f, pt.Y - sz.Height * 0.5f);
+                }
+            }
+            if (dragBand >= 0 && dragBand < 10 && Profile.Bands[dragBand] != null) {
+                EqBand db = Profile.Bands[dragBand];
+                PointF pt = BandNodePos(dragBand, r);
+                string tip = string.Format(CultureInfo.InvariantCulture, "B{0} · {1:0} Hz · {2:+0.0;-0.0;0.0} dB · Q {3:0.00}", dragBand + 1, db.FreqHz, db.GainDb, db.Q);
+                SizeF tsz = g.MeasureString(tip, numFont);
+                float bx = Math.Max(r.Left + 6, Math.Min(r.Right - tsz.Width - 14, pt.X - tsz.Width * 0.5f - 6));
+                float by = Math.Max(r.Top + 6, pt.Y - 38f * uiScale);
+                using (var pbg = new SolidBrush(Color.FromArgb(225, th.ControlBg)))
+                using (var pbd = new Pen(th.AccentBorder, 1.2f))
+                using (var ptx = new SolidBrush(th.TextPrimary)) {
+                    g.FillRectangle(pbg, bx, by, tsz.Width + 12, tsz.Height + 6);
+                    g.DrawRectangle(pbd, bx, by, tsz.Width + 12, tsz.Height + 6);
+                    g.DrawString(tip, numFont, ptx, bx + 6, by + 3);
                 }
             }
         }
@@ -1078,6 +1294,11 @@ public class ThemedPicker : Button {
         }
     }
 
+    protected override void OnHandleCreated(EventArgs e) {
+        base.OnHandleCreated(e);
+        TouchInputHelper.EnableDirectTouch(Handle);
+    }
+
     void OnOpenMenu(object sender, EventArgs e) {
         if (Items.Count == 0) return;
         EqTheme th = Theme ?? EqTheme.CreateDark();
@@ -1091,7 +1312,8 @@ public class ThemedPicker : Button {
             int idx = i;
             var it = new ToolStripMenuItem(Items[i]) {
                 BackColor = (idx == selectedIndex) ? th.AccentBg : th.ControlBg,
-                ForeColor = (idx == selectedIndex) ? Color.White : th.TextPrimary
+                ForeColor = (idx == selectedIndex) ? Color.White : th.TextPrimary,
+                Padding = new Padding(10, 7, 18, 7)
             };
             it.Click += (s, ev) => { SelectedIndex = idx; };
             cm.Items.Add(it);
@@ -1122,7 +1344,7 @@ public class AudioEqForm : Form {
     readonly Button[] bandButtons = new Button[10];
 
     readonly CheckBox chkBandEn, chkAutoPre, chkSoftClip, chkShowRef;
-    readonly TrackBar tbFreq, tbGain, tbQ, tbTweeter, tbPreGain;
+    readonly TouchSlider tbFreq, tbGain, tbQ, tbTweeter, tbPreGain;
     readonly NumericUpDown nudFreq, nudGain, nudQ;
 
     public event Action<EqProfile> ProfileApplied;
@@ -1158,7 +1380,7 @@ public class AudioEqForm : Form {
         // 1. Top responsive toolbar (TableLayoutPanel: never clips at any width/DPI)
         topGrid = new TableLayoutPanel {
             Dock = DockStyle.Top,
-            Height = S(48, uiScale),
+            Height = S(52, uiScale),
             ColumnCount = 9,
             RowCount = 1,
             Padding = new Padding(S(8, uiScale), S(7, uiScale), S(8, uiScale), S(7, uiScale))
@@ -1201,25 +1423,25 @@ public class AudioEqForm : Form {
         // 3. Hardware & master acoustic panel (Bottom, responsive 2-row TableLayoutPanel)
         hwGrid = new TableLayoutPanel {
             Dock = DockStyle.Bottom,
-            Height = S(90, uiScale),
+            Height = S(96, uiScale),
             ColumnCount = 4,
             RowCount = 2,
             Padding = new Padding(S(12, uiScale), S(6, uiScale), S(12, uiScale), S(6, uiScale))
         };
         hwGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
         hwGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
-        hwGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(240, uiScale))); // labels / checkbox
-        hwGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45f));              // trackbars
-        hwGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(185, uiScale))); // live dB readouts (generous width)
-        hwGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55f));              // right toggles
+        hwGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(240, uiScale)));
+        hwGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45f));
+        hwGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(185, uiScale)));
+        hwGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55f));
 
         lblHwTitle = new Label { Text = "6S Pro 硬件高音衰减 (TLH/BLH):", AutoSize = true, Anchor = AnchorStyles.Left };
-        tbTweeter = new TrackBar { Dock = DockStyle.Fill, Minimum = 0, Maximum = 18, TickFrequency = 3, AutoSize = false, Margin = new Padding(S(4, uiScale), S(2, uiScale), S(6, uiScale), S(2, uiScale)) };
+        tbTweeter = new TouchSlider(uiScale, theme) { Dock = DockStyle.Fill, Minimum = 0, Maximum = 18, DefaultValue = 6, Margin = new Padding(S(4, uiScale), S(2, uiScale), S(6, uiScale), S(2, uiScale)) };
         lblTweeterVal = new Label { AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(S(4, uiScale), 0, S(8, uiScale), 0) };
         chkSoftClip = new CheckBox { Text = "透明软限幅 (防大动态破音)", AutoSize = true, Anchor = AnchorStyles.Left };
 
         chkAutoPre = new CheckBox { Text = "自动防削波前级 (Auto Pre-Gain)", AutoSize = true, Anchor = AnchorStyles.Left };
-        tbPreGain = new TrackBar { Dock = DockStyle.Fill, Minimum = -120, Maximum = 60, TickFrequency = 20, AutoSize = false, Margin = new Padding(S(4, uiScale), S(2, uiScale), S(6, uiScale), S(2, uiScale)) };
+        tbPreGain = new TouchSlider(uiScale, theme) { Dock = DockStyle.Fill, Minimum = -120, Maximum = 60, DefaultValue = 0, CenterOrigin = true, Margin = new Padding(S(4, uiScale), S(2, uiScale), S(6, uiScale), S(2, uiScale)) };
         lblPreGainVal = new Label { AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(S(4, uiScale), 0, S(8, uiScale), 0) };
         chkShowRef = new CheckBox { Text = "显示 PixelOS 原厂参考曲线 (橙色虚线)", AutoSize = true, Checked = true, Anchor = AnchorStyles.Left };
 
@@ -1235,22 +1457,22 @@ public class AudioEqForm : Form {
         // 4. Band inspector panel (Bottom, responsive 2-row x 9-col TableLayoutPanel)
         inspGrid = new TableLayoutPanel {
             Dock = DockStyle.Bottom,
-            Height = S(98, uiScale),
+            Height = S(104, uiScale),
             ColumnCount = 9,
             RowCount = 2,
             Padding = new Padding(S(12, uiScale), S(6, uiScale), S(12, uiScale), S(6, uiScale))
         };
-        inspGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(38, uiScale)));
+        inspGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(42, uiScale)));
         inspGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-        inspGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));                // 0: 频率 / 启用
-        inspGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34f));            // 1: tbFreq
-        inspGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(82, uiScale)));// 2: nudFreq
-        inspGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));                // 3: 增益
-        inspGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34f));            // 4: tbGain
-        inspGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(78, uiScale)));// 5: nudGain
-        inspGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));                // 6: Q值
-        inspGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32f));            // 7: tbQ
-        inspGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(78, uiScale)));// 8: nudQ
+        inspGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        inspGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34f));
+        inspGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(82, uiScale)));
+        inspGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        inspGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34f));
+        inspGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(78, uiScale)));
+        inspGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        inspGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32f));
+        inspGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(78, uiScale)));
 
         chkBandEn = new CheckBox { Text = "启用本段", AutoSize = true, Anchor = AnchorStyles.Left };
         lblType = new Label { Text = "滤波器类型:", AutoSize = true, Anchor = AnchorStyles.Right, Margin = new Padding(S(12, uiScale), 0, S(6, uiScale), 0) };
@@ -1258,16 +1480,16 @@ public class AudioEqForm : Form {
         cbFilterType.Items.AddRange(new string[] { "Bypass (直通)", "Peaking (峰值)", "Low-Shelf (低架)", "High-Shelf (高架)", "High-Pass (高通)", "Low-Pass (低通)" });
 
         lblF = new Label { Text = "频率 (Hz):", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, S(4, uiScale), 0) };
-        tbFreq = new TrackBar { Dock = DockStyle.Fill, Minimum = 0, Maximum = 1000, TickStyle = TickStyle.None, AutoSize = false, Margin = new Padding(2, S(4, uiScale), 4, 2) };
-        nudFreq = new NumericUpDown { Dock = DockStyle.Fill, Minimum = 20, Maximum = 20000, Increment = 10, Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(2, S(6, uiScale), S(10, uiScale), 2) };
+        tbFreq = new TouchSlider(uiScale, theme) { Dock = DockStyle.Fill, Minimum = 0, Maximum = 1000, DefaultValue = 566, Margin = new Padding(2, S(2, uiScale), 4, 2) };
+        nudFreq = new NumericUpDown { Dock = DockStyle.Fill, Minimum = 20, Maximum = 20000, Increment = 10, Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(2, S(8, uiScale), S(10, uiScale), 2) };
 
         lblG = new Label { Text = "增益 (dB):", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(S(4, uiScale), 0, S(4, uiScale), 0) };
-        tbGain = new TrackBar { Dock = DockStyle.Fill, Minimum = -150, Maximum = 150, TickStyle = TickStyle.None, AutoSize = false, Margin = new Padding(2, S(4, uiScale), 4, 2) };
-        nudGain = new NumericUpDown { Dock = DockStyle.Fill, Minimum = -15, Maximum = 15, DecimalPlaces = 1, Increment = 0.5m, Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(2, S(6, uiScale), S(10, uiScale), 2) };
+        tbGain = new TouchSlider(uiScale, theme) { Dock = DockStyle.Fill, Minimum = -150, Maximum = 150, DefaultValue = 0, CenterOrigin = true, Margin = new Padding(2, S(2, uiScale), 4, 2) };
+        nudGain = new NumericUpDown { Dock = DockStyle.Fill, Minimum = -15, Maximum = 15, DecimalPlaces = 1, Increment = 0.5m, Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(2, S(8, uiScale), S(10, uiScale), 2) };
 
         lblQ = new Label { Text = "Q 值:", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(S(4, uiScale), 0, S(4, uiScale), 0) };
-        tbQ = new TrackBar { Dock = DockStyle.Fill, Minimum = 0, Maximum = 1000, TickStyle = TickStyle.None, AutoSize = false, Margin = new Padding(2, S(4, uiScale), 4, 2) };
-        nudQ = new NumericUpDown { Dock = DockStyle.Fill, Minimum = 0.25m, Maximum = 8.00m, DecimalPlaces = 2, Increment = 0.05m, Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(2, S(6, uiScale), 2, 2) };
+        tbQ = new TouchSlider(uiScale, theme) { Dock = DockStyle.Fill, Minimum = 0, Maximum = 1000, DefaultValue = 400, Margin = new Padding(2, S(2, uiScale), 4, 2) };
+        nudQ = new NumericUpDown { Dock = DockStyle.Fill, Minimum = 0.25m, Maximum = 8.00m, DecimalPlaces = 2, Increment = 0.05m, Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(2, S(8, uiScale), 2, 2) };
 
         inspGrid.Controls.Add(chkBandEn, 0, 0);
         inspGrid.SetColumnSpan(chkBandEn, 2);
@@ -1286,10 +1508,10 @@ public class AudioEqForm : Form {
         inspGrid.Controls.Add(tbQ, 7, 1);
         inspGrid.Controls.Add(nudQ, 8, 1);
 
-        // 5. Band selector strip (10 clean equal-width buttons)
+        // 5. Band selector strip (10 clean equal-width touch-friendly buttons)
         bandStrip = new TableLayoutPanel {
             Dock = DockStyle.Bottom,
-            Height = S(52, uiScale),
+            Height = S(58, uiScale),
             ColumnCount = 10,
             RowCount = 1,
             Padding = new Padding(S(8, uiScale), S(5, uiScale), S(8, uiScale), S(5, uiScale))
@@ -1340,22 +1562,22 @@ public class AudioEqForm : Form {
         chkBandEn.CheckedChanged += (s, e) => { if (!suppressEvents) { profile.Bands[selectedBand].Enabled = chkBandEn.Checked; MarkCustomAndPush(true); } };
         cbFilterType.SelectedIndexChanged += (s, e) => { if (!suppressEvents && cbFilterType.SelectedIndex >= 0) { profile.Bands[selectedBand].Type = (EqFilterType)cbFilterType.SelectedIndex; MarkCustomAndPush(true); } };
         tbFreq.Scroll += (s, e) => { if (!suppressEvents) { profile.Bands[selectedBand].FreqHz = Math.Round(Math.Pow(10.0, Math.Log10(20.0) + (tbFreq.Value / 1000.0) * (Math.Log10(20000.0) - Math.Log10(20.0)))); MarkCustomAndPush(false); } };
-        tbFreq.MouseUp += (s, e) => { if (!suppressEvents) PushToDriver(true); };
+        tbFreq.Committed += (s, e) => { if (!suppressEvents) PushToDriver(true); };
         nudFreq.ValueChanged += (s, e) => { if (!suppressEvents) { profile.Bands[selectedBand].FreqHz = (double)nudFreq.Value; MarkCustomAndPush(true); } };
 
         tbGain.Scroll += (s, e) => { if (!suppressEvents) { profile.Bands[selectedBand].GainDb = tbGain.Value / 10.0; MarkCustomAndPush(false); } };
-        tbGain.MouseUp += (s, e) => { if (!suppressEvents) PushToDriver(true); };
+        tbGain.Committed += (s, e) => { if (!suppressEvents) PushToDriver(true); };
         nudGain.ValueChanged += (s, e) => { if (!suppressEvents) { profile.Bands[selectedBand].GainDb = (double)nudGain.Value; MarkCustomAndPush(true); } };
 
         tbQ.Scroll += (s, e) => { if (!suppressEvents) { profile.Bands[selectedBand].Q = Math.Round(Math.Pow(10.0, Math.Log10(0.25) + (tbQ.Value / 1000.0) * (Math.Log10(8.0) - Math.Log10(0.25))), 2); MarkCustomAndPush(false); } };
-        tbQ.MouseUp += (s, e) => { if (!suppressEvents) PushToDriver(true); };
+        tbQ.Committed += (s, e) => { if (!suppressEvents) PushToDriver(true); };
         nudQ.ValueChanged += (s, e) => { if (!suppressEvents) { profile.Bands[selectedBand].Q = (double)nudQ.Value; MarkCustomAndPush(true); } };
 
         tbTweeter.Scroll += (s, e) => { if (!suppressEvents) { profile.TweeterTrimDb = tbTweeter.Value; MarkCustomAndPush(false); } };
-        tbTweeter.MouseUp += (s, e) => { if (!suppressEvents) PushToDriver(true); };
+        tbTweeter.Committed += (s, e) => { if (!suppressEvents) PushToDriver(true); };
         chkAutoPre.CheckedChanged += (s, e) => { if (!suppressEvents) { profile.AutoPreGain = chkAutoPre.Checked; MarkCustomAndPush(true); } };
         tbPreGain.Scroll += (s, e) => { if (!suppressEvents) { profile.AutoPreGain = false; profile.ManualPreGainDb = tbPreGain.Value / 10.0; MarkCustomAndPush(false); } };
-        tbPreGain.MouseUp += (s, e) => { if (!suppressEvents) PushToDriver(true); };
+        tbPreGain.Committed += (s, e) => { if (!suppressEvents) PushToDriver(true); };
         chkSoftClip.CheckedChanged += (s, e) => { if (!suppressEvents) { profile.SoftLimiter = chkSoftClip.Checked; MarkCustomAndPush(true); } };
         chkShowRef.CheckedChanged += (s, e) => { graph.ShowReference = chkShowRef.Checked; graph.Invalidate(); };
 
@@ -1426,8 +1648,8 @@ public class AudioEqForm : Form {
             nud.BackColor = theme.ControlBg;
             nud.ForeColor = theme.TextPrimary;
         }
-        foreach (TrackBar tb in new TrackBar[] { tbFreq, tbGain, tbQ }) tb.BackColor = theme.PanelBg;
-        foreach (TrackBar tb in new TrackBar[] { tbTweeter, tbPreGain }) tb.BackColor = theme.TopBg;
+        foreach (TouchSlider tb in new TouchSlider[] { tbFreq, tbGain, tbQ }) { tb.Theme = theme; tb.BackColor = theme.PanelBg; tb.Invalidate(); }
+        foreach (TouchSlider tb in new TouchSlider[] { tbTweeter, tbPreGain }) { tb.Theme = theme; tb.BackColor = theme.TopBg; tb.Invalidate(); }
 
         foreach (Button b in new Button[] { btnSavePreset, btnDelPreset, btnImportApo, btnExportApo, btnReset, btnTheme }) {
             b.BackColor = theme.ButtonBg;
