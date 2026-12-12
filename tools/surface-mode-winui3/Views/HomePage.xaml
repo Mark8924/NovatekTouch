@@ -1,0 +1,71 @@
+<Page x:Class="ShengControlCenter.HomePage"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+ <ScrollViewer HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto">
+  <StackPanel MinWidth="580" MaxWidth="1120" Padding="26,20,26,36" Spacing="14">
+   <TextBlock Text="设备概览" Style="{ThemeResource TitleTextBlockStyle}"/>
+   <TextBlock x:Name="ErrorText" TextWrapping="Wrap" Foreground="{ThemeResource SystemFillColorCriticalBrush}"/>
+   <Border Style="{StaticResource Card}">
+    <StackPanel Spacing="10">
+     <TextBlock Text="显示与投屏" Style="{StaticResource Section}"/>
+     <TextBlock x:Name="DisplayInfo" Style="{StaticResource Note}"/>
+     <Grid x:Name="Resolution"/>
+     <Grid x:Name="RefreshRate"/>
+     <TextBlock Text="外接显示器" FontWeight="SemiBold"/>
+     <Grid x:Name="Output"/>
+     <TextBlock Text="主屏旋转" FontWeight="SemiBold"/>
+     <Grid x:Name="RotationPills"/>
+    </StackPanel>
+   </Border>
+   <Border Style="{StaticResource Card}">
+    <StackPanel Spacing="10">
+     <TextBlock Text="性能与温控" Style="{StaticResource Section}"/>
+     <TextBlock x:Name="LiveStats" FontSize="16" TextWrapping="Wrap"/>
+     <Grid x:Name="Performance"/>
+     <TextBlock x:Name="PerfInfo" Style="{StaticResource Note}"/>
+    </StackPanel>
+   </Border>
+   <Border Style="{StaticResource Card}">
+    <StackPanel Spacing="10">
+     <TextBlock Text="触控与手写笔" Style="{StaticResource Section}"/>
+     <TextBlock x:Name="SurfaceInfo" Style="{StaticResource Note}"/>
+     <Grid x:Name="Surface"/>
+     <ToggleSwitch x:Name="HighResponse" OnContent="触控高响应" OffContent="触控高响应"/>
+     <TextBlock x:Name="PenArea" FontWeight="SemiBold"/>
+     <Grid x:Name="Area"/>
+     <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+      <ComboBox x:Name="Middle" Header="上侧键" MinHeight="40" HorizontalAlignment="Stretch"/>
+      <ComboBox x:Name="Lower" Grid.Column="1" Header="下侧键" MinHeight="40" HorizontalAlignment="Stretch"/>
+     </Grid>
+     <StackPanel Orientation="Horizontal" Spacing="10">
+      <Button Content="配对焦点触控笔" Click="Pair"/>
+      <Button Content="Windows 笔设置" Click="PenSettings"/>
+     </StackPanel>
+    </StackPanel>
+   </Border>
+   <Border Style="{StaticResource Card}">
+    <StackPanel Spacing="10">
+     <TextBlock Text="键盘与系统形态" Style="{StaticResource Section}"/>
+     <TextBlock x:Name="KeyboardInfo" Style="{StaticResource Note}"/>
+     <Grid x:Name="Backlight"/>
+     <StackPanel Orientation="Horizontal" Spacing="8">
+      <Button Content="调暗 10%" Click="Dim"/>
+      <Button Content="调亮 10%" Click="Brighten"/>
+      <Button Content="切换形态" Click="TogglePosture"/>
+      <Button Content="修复桌面图标间距" Click="Repair"/>
+     </StackPanel>
+     <Grid x:Name="Posture"/>
+    </StackPanel>
+   </Border>
+   <Border Style="{StaticResource Card}">
+    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+     <StackPanel Spacing="6">
+      <TextBlock Text="OpenGL 引擎" Style="{StaticResource Section}"/>
+      <TextBlock x:Name="Engine" Style="{StaticResource Note}"/>
+     </StackPanel>
+     <Button Grid.Column="1" Content="管理图形加速" Click="Graphics"/>
+    </Grid>
+   </Border>
+  </StackPanel>
+ </ScrollViewer>
+</Page>

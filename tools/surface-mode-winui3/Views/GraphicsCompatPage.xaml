@@ -1,0 +1,35 @@
+<Page x:Class="ShengControlCenter.GraphicsCompatPage"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+ <ScrollViewer HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto">
+  <StackPanel MinWidth="580" MaxWidth="1120" Padding="26,20,26,36" Spacing="14">
+   <TextBlock Text="图形与加速中心" Style="{ThemeResource TitleTextBlockStyle}"/>
+   <Border Style="{StaticResource Card}">
+    <StackPanel Spacing="12">
+     <TextBlock Text="全局 OpenGL 引擎" Style="{StaticResource Section}"/>
+     <TextBlock x:Name="Engine" Style="{StaticResource Note}" IsTextSelectionEnabled="True"/>
+     <StackPanel Orientation="Horizontal" Spacing="10" x:Name="Drivers">
+      <Button x:Name="Zink" Content="Zink 转译 (默认)" Click="UseZink"/>
+      <Button x:Name="Freedreno" Content="原生 Freedreno (实验性)" Click="UseNative"/>
+     </StackPanel>
+     <TextBlock Text="切换时将重载显示驱动，屏幕可能短暂闪烁。请先保存工作。" Style="{StaticResource Note}"/>
+     <TextBlock x:Name="DriverStatus" TextWrapping="Wrap"/>
+    </StackPanel>
+   </Border>
+   <Border Style="{StaticResource Card}">
+    <StackPanel x:Name="Accelerator" Spacing="12">
+     <TextBlock Text="单游戏加速" Style="{StaticResource Section}"/>
+     <TextBlock x:Name="Pack" Style="{StaticResource Note}"/>
+     <StackPanel Orientation="Horizontal" Spacing="8">
+      <Button Content="扫描运行中程序" Click="Scan" Style="{StaticResource AccentButtonStyle}" MinHeight="40"/>
+      <Button Content="手动添加游戏" Click="Browse"/>
+      <Button Content="更新已启用的游戏" Click="Sync"/>
+     </StackPanel>
+     <TextBlock x:Name="Status" TextWrapping="Wrap"/>
+     <StackPanel x:Name="Candidates" Spacing="8"/>
+     <StackPanel x:Name="Games" Spacing="12"/>
+    </StackPanel>
+   </Border>
+  </StackPanel>
+ </ScrollViewer>
+</Page>

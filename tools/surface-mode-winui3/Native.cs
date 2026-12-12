@@ -1,0 +1,69 @@
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Windows.Graphics;
+
+namespace ShengControlCenter;
+
+internal static class Native
+{
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Rect { internal int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct MonitorInfo { public int Size; public Rect Monitor, rcWork; public int Flags; }
+
+    [DllImport("user32")] static extern bool GetCursorPos(out PointInt32 pt);
+    [DllImport("user32")] static extern nint MonitorFromPoint(PointInt32 pt, uint flags);
+    [DllImport("user32")] static extern bool GetMonitorInfoW(nint monitor, ref MonitorInfo info);
+    [DllImport("shcore")] static extern int GetDpiForMonitor(nint monitor, int type, out uint x, out uint y);
+    [DllImport("user32")] internal static extern bool SetForegroundWindow(nint hwnd);
+    [DllImport("user32")] internal static extern bool ShowWindow(nint hwnd, int command);
+    [DllImport("user32")] internal static extern uint GetDpiForWindow(nint hwnd);
+    [DllImport("user32")] static extern nint GetWindowLongPtrW(nint hwnd, int index);
+    [DllImport("user32")] static extern nint SetWindowLongPtrW(nint hwnd, int index, nint value);
+    [DllImport("user32")] static extern bool SetLayeredWindowAttributes(nint hwnd, uint key, byte alpha, uint flags);
+    [DllImport("user32")] static extern bool SetWindowPos(nint hwnd, nint order, int x, int y, int w, int h, uint flags);
+    [DllImport("gdi32")] static extern nint CreateRoundRectRgn(int x, int y, int right, int bottom, int w, int h);
+    [DllImport("gdi32")] static extern bool DeleteObject(nint obj);
+    [DllImport("user32")] static extern int SetWindowRgn(nint hwnd, nint region, bool redraw);
+
+    internal static nint Handle(Window window) => WinRT.Interop.WindowNative.GetWindowHandle(window);
+
+    internal static (Rect Area, double Scale) WorkArea(PointInt32? anchor = null)
+    {
+        if (!GetCursorPos(out var cursor)) cursor = default;
+        nint monitor = MonitorFromPoint(anchor ?? cursor, 2);
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        GetMonitorInfoW(monitor, ref info);
+        double scale = GetDpiForMonitor(monitor, 0, out uint dpi, out _) == 0 ? dpi / 96d : 1;
+        return (info.rcWork, scale);
+    }
+
+    internal static void Floating(Window window, bool hud)
+    {
+        var presenter = OverlappedPresenter.Create();
+        presenter.SetBorderAndTitleBar(false, false);
+        presenter.IsResizable = false;
+        presenter.IsMaximizable = false;
+        presenter.IsMinimizable = false;
+        presenter.IsAlwaysOnTop = true;
+        window.AppWindow.SetPresenter(presenter);
+        window.AppWindow.IsShownInSwitchers = false;
+        const int WS_EX_TOOLWINDOW = 0x80, WS_EX_NOACTIVATE = 0x8000000, WS_EX_LAYERED = 0x80000;
+        nint h = Handle(window);
+        var style = GetWindowLongPtrW(h, -20) | WS_EX_TOOLWINDOW;
+        SetWindowLongPtrW(h, -20, hud ? style | WS_EX_NOACTIVATE | WS_EX_LAYERED : style);
+    }
+
+    internal static void HudStyle(nint hwnd, bool locked, int opacity, int width, int height, int diameter)
+    {
+        const int WS_EX_TRANSPARENT = 0x20;
+        var style = GetWindowLongPtrW(hwnd, -20);
+        SetWindowLongPtrW(hwnd, -20, locked ? style | WS_EX_TRANSPARENT : style & ~WS_EX_TRANSPARENT);
+        SetLayeredWindowAttributes(hwnd, 0, (byte)(opacity * 255 / 100), 2);
+        var region = CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter);
+        if (region != 0 && SetWindowRgn(hwnd, region, true) == 0) DeleteObject(region);
+        SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x33); // no activate, no move/size, frame changed
+    }
+}

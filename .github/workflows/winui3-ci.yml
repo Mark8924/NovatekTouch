@@ -1,0 +1,53 @@
+name: WinUI 3 ARM64
+
+on:
+  push:
+    paths:
+      - 'tools/surface-mode-winui3/**'
+      - '.github/workflows/winui3-ci.yml'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Select .NET 8 and check UI text
+        run: |
+          dotnet new globaljson --sdk-version 8.0.100 --roll-forward latestFeature
+          if ((dotnet --version) -notmatch '^8\.0\.') { throw 'Expected .NET SDK 8' }
+          $files = Get-ChildItem tools/surface-mode-winui3 -Recurse -File -Include *.xaml,*.cs
+          $hits = $files | Select-String -SimpleMatch ([string][char]0x00B7) -Encoding utf8
+          if ($hits) { $hits | Out-Host; throw 'Found middle dots' }
+      - name: Check hardware contracts
+        run: dotnet run --project tools/surface-mode-winui3/Checks/BackendChecks.csproj -c Release
+      - name: Publish self-contained ARM64
+        run: |
+          dotnet publish tools/surface-mode-winui3/ShengControlCenter.csproj -c Release -r win-arm64 -p:Platform=ARM64 -p:SelfContained=true -p:WindowsAppSDKSelfContained=true -p:WindowsPackageType=None -o out/ShengControlCenter-arm64 2>&1 | Tee-Object -FilePath publish.log
+          if ($LASTEXITCODE -ne 0) { throw 'Publish failed' }
+          if (Select-String -Path publish.log -Pattern '\bwarning\s+[\w\d]+\s*:') { throw 'Publish emitted warnings' }
+      - name: Verify executable PE architecture
+        run: |
+          $exe = 'out/ShengControlCenter-arm64/ShengControlCenter.exe'
+          if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Missing $exe" }
+          $pe = [IO.File]::ReadAllBytes((Resolve-Path $exe).Path)
+          if ([BitConverter]::ToUInt16($pe, 0) -ne 0x5A4D) { throw 'Missing MZ header' }
+          $offset = [BitConverter]::ToInt32($pe, 0x3c)
+          if ([BitConverter]::ToUInt32($pe, $offset) -ne 0x4550) { throw 'Bad PE signature' }
+          if ([BitConverter]::ToUInt16($pe, $offset + 4) -ne 0xAA64) { throw 'Expected PE ARM64' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ShengControlCenter-win-arm64
+          path: out/ShengControlCenter-arm64/
+          if-no-files-found: error
