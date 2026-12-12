@@ -406,25 +406,29 @@ public class FpsHudForm : Form {
 
     void ApplyBounds(bool forceTopLeft) {
         bool hasMultiRow = cfg.ShowGpuCpuMs || cfg.ShowGraph || cfg.ShowSystem;
-        int gripExtra = cfg.Locked ? 0 : S(8);
 
         int w;
         if (hasMultiRow) {
-            w = S(286) + gripExtra;
+            w = S(276);
         } else if (cfg.ShowFrameStats) {
-            w = (cfg.ShowApi ? S(246) : S(202)) + gripExtra;
+            w = cfg.ShowApi ? S(238) : S(190);
         } else if (cfg.ShowApi) {
-            w = S(138) + gripExtra;
+            w = S(116);
         } else {
-            // Pure FPS-only ultra-compact pill
-            w = S(92) + gripExtra;
+            // Pure FPS-only ultra-tight compact pill
+            w = S(72);
         }
 
-        int h = S(8) + S(23);
-        if (cfg.ShowGpuCpuMs) h += S(20);
-        if (cfg.ShowGraph) h += S(29);
-        if (cfg.ShowSystem) h += S(20);
-        h += S(6);
+        int h;
+        if (!hasMultiRow) {
+            h = S(28);
+        } else {
+            h = S(7) + S(22);
+            if (cfg.ShowGpuCpuMs) h += S(20);
+            if (cfg.ShowGraph) h += S(28);
+            if (cfg.ShowSystem) h += S(20);
+            h += S(6);
+        }
 
         Size = new Size(w, h);
 
@@ -857,55 +861,83 @@ public class FpsHudForm : Form {
         Color colFpsVal = !hasLiveFrames ? colMuted
             : (snapFps >= 55.0 ? colGreen : (snapFps >= 30.0 ? colAmber : colRed));
 
-        int padX = S(9);
-        if (!cfg.Locked) {
-            // Subtle 3-dot drag handle on left edge
-            int gx = S(5);
-            int gyMid = Height / 2;
-            int dot = Math.Max(2, S(2));
-            using (var gb = new SolidBrush(gripCol)) {
-                g.FillEllipse(gb, gx, gyMid - S(5), dot, dot);
-                g.FillEllipse(gb, gx, gyMid - dot / 2, dot, dot);
-                g.FillEllipse(gb, gx, gyMid + S(4), dot, dot);
+        bool hasMultiRow = cfg.ShowGpuCpuMs || cfg.ShowGraph || cfg.ShowSystem;
+        string fpsTxt = hasLiveFrames ? string.Format(CultureInfo.InvariantCulture, "{0:0}", snapFps) : "--";
+
+        // Ultra-compact single-row mode (FPS only, or API + FPS only): pixel-perfect centered both X & Y
+        if (!hasMultiRow && !cfg.ShowFrameStats) {
+            if (!cfg.ShowApi) {
+                Size sLbl = TextRenderer.MeasureText(g, "FPS", fontApi, new Size(100, 40), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                Size sVal = TextRenderer.MeasureText(g, fpsTxt, fontBig, new Size(100, 40), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                int gap = S(5);
+                int totW = sLbl.Width + gap + sVal.Width;
+                int sx = (Width - totW) / 2;
+                Rectangle rLbl = new Rectangle(sx, 0, sLbl.Width + S(2), Height);
+                Rectangle rVal = new Rectangle(sx + sLbl.Width + gap, 0, sVal.Width + S(2), Height);
+                TextRenderer.DrawText(g, "FPS", fontApi, rLbl, colAmber, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                TextRenderer.DrawText(g, fpsTxt, fontBig, rVal, colFpsVal, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+            } else {
+                string apiTxt = snapApi;
+                Color apiCol = (apiTxt == "VULKAN" || apiTxt == "OGL原生") ? colGreen
+                    : (apiTxt == "DX11" || apiTxt == "DX12" || apiTxt == "DX10" ? colCyan : colAmber);
+                Size sApi = TextRenderer.MeasureText(g, apiTxt, fontApi, new Size(120, 40), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                Size sVal = TextRenderer.MeasureText(g, fpsTxt, fontBig, new Size(100, 40), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                Size sFps = TextRenderer.MeasureText(g, "FPS", fontLabel, new Size(80, 40), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                int gap1 = S(6), gap2 = S(4);
+                int totW = sApi.Width + gap1 + sVal.Width + gap2 + sFps.Width;
+                int sx = Math.Max(S(6), (Width - totW) / 2);
+                TextRenderer.DrawText(g, apiTxt, fontApi, new Rectangle(sx, 0, sApi.Width + S(2), Height), apiCol, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                sx += sApi.Width + gap1;
+                TextRenderer.DrawText(g, fpsTxt, fontBig, new Rectangle(sx, 0, sVal.Width + S(2), Height), colFpsVal, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                sx += sVal.Width + gap2;
+                TextRenderer.DrawText(g, "FPS", fontLabel, new Rectangle(sx, 0, sFps.Width + S(2), Height), colAmber, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
             }
-            padX = S(13);
+            return;
         }
 
-        int padR = S(9);
-        int y = S(6);
+        int padX = S(10);
+        int padR = S(10);
+        int row1H = hasMultiRow ? S(22) : Height;
+        int y = hasMultiRow ? S(6) : 0;
 
-        // Row 1: [API] FPS [+ ms 1%L]
+        // Row 1: [API] FPS [+ ms 低帧]
         int x = padX;
         if (cfg.ShowApi) {
             string apiTxt = snapApi;
             Color apiCol = (apiTxt == "VULKAN" || apiTxt == "OGL原生") ? colGreen
                 : (apiTxt == "DX11" || apiTxt == "DX12" || apiTxt == "DX10" ? colCyan : colAmber);
-            DrawSeg(g, apiTxt, fontApi, apiCol, x, y + S(3));
             Size apiSz = TextRenderer.MeasureText(g, apiTxt, fontApi, new Size(200, 30), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
-            x += Math.Max(S(38), apiSz.Width + S(7));
+            TextRenderer.DrawText(g, apiTxt, fontApi, new Rectangle(x, y, apiSz.Width + S(2), row1H), apiCol,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+            x += Math.Max(S(36), apiSz.Width + S(7));
         } else {
-            DrawSeg(g, "FPS", fontApi, colAmber, x, y + S(3));
-            x += S(28);
+            Size lSz = TextRenderer.MeasureText(g, "FPS", fontApi, new Size(80, 30), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(g, "FPS", fontApi, new Rectangle(x, y, lSz.Width + S(2), row1H), colAmber,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+            x += lSz.Width + S(6);
         }
 
-        string fpsTxt = hasLiveFrames ? string.Format(CultureInfo.InvariantCulture, "{0:0}", snapFps) : "--";
-        DrawSeg(g, fpsTxt, fontBig, colFpsVal, x, y - S(1));
         Size fpsSz = TextRenderer.MeasureText(g, fpsTxt, fontBig, new Size(100, 30), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
-        x += Math.Max(S(26), fpsSz.Width + S(4));
+        TextRenderer.DrawText(g, fpsTxt, fontBig, new Rectangle(x, y, fpsSz.Width + S(2), row1H), colFpsVal,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+        x += Math.Max(S(24), fpsSz.Width + S(4));
         if (cfg.ShowApi) {
-            DrawSeg(g, "FPS", fontLabel, colAmber, x, y + S(3));
-            x += S(26);
+            Size uSz = TextRenderer.MeasureText(g, "FPS", fontLabel, new Size(80, 30), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(g, "FPS", fontLabel, new Rectangle(x, y, uSz.Width + S(2), row1H), colAmber,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+            x += uSz.Width + S(4);
         }
 
         if (cfg.ShowFrameStats) {
             string stTxt = hasLiveFrames
                 ? string.Format(CultureInfo.InvariantCulture, "{0:0.0}ms  \u4F4E\u5E27 {1:0}", snapFrameMs, snapLow1)
                 : "--ms  \u4F4E\u5E27 --";
-            Rectangle rSt = new Rectangle(x, y + S(2), Math.Max(10, Width - x - padR), S(20));
+            Rectangle rSt = new Rectangle(x, y, Math.Max(10, Width - x - padR), row1H);
             TextRenderer.DrawText(g, stTxt, fontSub, rSt, colText,
                 TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         }
-        y += S(23);
+        if (!hasMultiRow) return;
+        y += S(22);
 
         // Row 2: GPU ms | CPU ms | App name (clean, no cryptic Copy/Flip tags)
         if (cfg.ShowGpuCpuMs) {
