@@ -194,8 +194,6 @@ class ShengSurfaceMode : NativeWindow {
     const int SwRestore = 9;
     [DllImport("user32.dll", SetLastError = true)]
     static extern bool DestroyIcon(IntPtr hIcon);
-    [DllImport("dwmapi.dll")]
-    static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
     [DllImport("user32.dll")]
     static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
     [DllImport("user32.dll")]
@@ -945,49 +943,19 @@ class ShengSurfaceMode : NativeWindow {
         return false;
     }
 
-    static void ApplyFluentMenuWindowStyle(ToolStripDropDown dd, bool dark) {
-        if (dd == null || !dd.IsHandleCreated) return;
-        try {
-            int round = 2; // DWMWCP_ROUND
-            DwmSetWindowAttribute(dd.Handle, 33, ref round, 4);
-            int darkVal = dark ? 1 : 0;
-            DwmSetWindowAttribute(dd.Handle, 20, ref darkVal, 4);
-        } catch {}
-    }
-
-    static GraphicsPath BuildRoundedRect(RectangleF r, float radius) {
-        var path = new GraphicsPath();
-        float d = radius * 2f;
-        if (d > r.Width) d = r.Width;
-        if (d > r.Height) d = r.Height;
-        if (d <= 0.5f) {
-            path.AddRectangle(r);
-            return path;
-        }
-        path.AddArc(r.X, r.Y, d, d, 180f, 90f);
-        path.AddArc(r.Right - d, r.Y, d, d, 270f, 90f);
-        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0f, 90f);
-        path.AddArc(r.X, r.Bottom - d, d, d, 90f, 90f);
-        path.CloseFigure();
-        return path;
-    }
-
     sealed class FluentMenuRenderer : ToolStripProfessionalRenderer {
         public bool IsDark;
 
-        public Color MenuBg { get { return IsDark ? Color.FromArgb(43, 45, 49) : Color.FromArgb(252, 253, 254); } }
-        public Color MenuBorder { get { return IsDark ? Color.FromArgb(63, 67, 75) : Color.FromArgb(220, 225, 232); } }
-        public Color HoverBg { get { return IsDark ? Color.FromArgb(56, 62, 74) : Color.FromArgb(234, 243, 252); } }
-        public Color HoverBorder { get { return IsDark ? Color.FromArgb(75, 86, 104) : Color.FromArgb(201, 224, 247); } }
-        public Color TextPrimary { get { return IsDark ? Color.FromArgb(241, 243, 246) : Color.FromArgb(24, 28, 34); } }
-        public Color TextChecked { get { return IsDark ? Color.FromArgb(122, 211, 255) : Color.FromArgb(0, 82, 155); } }
-        public Color TitleText { get { return IsDark ? Color.FromArgb(255, 255, 255) : Color.FromArgb(15, 23, 42); } }
-        public Color HeaderText { get { return IsDark ? Color.FromArgb(154, 165, 180) : Color.FromArgb(92, 103, 117); } }
-        public Color MutedText { get { return IsDark ? Color.FromArgb(141, 152, 167) : Color.FromArgb(104, 115, 130); } }
-        public Color SepColor { get { return IsDark ? Color.FromArgb(60, 64, 72) : Color.FromArgb(232, 236, 241); } }
-        public Color CheckPillBg { get { return IsDark ? Color.FromArgb(56, 96, 205, 255) : Color.FromArgb(38, 0, 103, 192); } }
+        public Color MenuBg { get { return IsDark ? Color.FromArgb(43, 45, 49) : Color.FromArgb(255, 255, 255); } }
+        public Color MenuBorder { get { return IsDark ? Color.FromArgb(68, 72, 80) : Color.FromArgb(204, 210, 218); } }
+        public Color HoverBg { get { return IsDark ? Color.FromArgb(58, 64, 74) : Color.FromArgb(232, 242, 252); } }
+        public Color TextPrimary { get { return IsDark ? Color.FromArgb(241, 243, 246) : Color.FromArgb(26, 29, 34); } }
+        public Color TitleText { get { return IsDark ? Color.FromArgb(255, 255, 255) : Color.FromArgb(20, 24, 30); } }
+        public Color HeaderText { get { return IsDark ? Color.FromArgb(156, 166, 180) : Color.FromArgb(100, 110, 122); } }
+        public Color MutedText { get { return IsDark ? Color.FromArgb(142, 152, 166) : Color.FromArgb(110, 120, 132); } }
+        public Color SepColor { get { return IsDark ? Color.FromArgb(62, 66, 74) : Color.FromArgb(230, 234, 239); } }
         public Color CheckStroke { get { return IsDark ? Color.FromArgb(96, 205, 255) : Color.FromArgb(0, 103, 192); } }
-        public Color ChevronNormal { get { return IsDark ? Color.FromArgb(154, 165, 180) : Color.FromArgb(100, 112, 128); } }
+        public Color ChevronNormal { get { return IsDark ? Color.FromArgb(156, 166, 180) : Color.FromArgb(108, 118, 130); } }
 
         public void RefreshTheme() {
             IsDark = IsSystemDarkTheme();
@@ -1006,8 +974,7 @@ class ShengSurfaceMode : NativeWindow {
         }
 
         protected override void OnRenderImageMargin(ToolStripRenderEventArgs e) {
-            // Intentionally blank: remove the legacy WinForms grey left gutter strip so the
-            // menu has a single seamless Windows 11 Fluent surface with zero overlap.
+            // Remove the legacy grey left gutter strip so the menu has a clean unified background.
         }
 
         protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e) {
@@ -1022,25 +989,9 @@ class ShengSurfaceMode : NativeWindow {
         protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e) {
             if (e == null || e.Graphics == null || e.Item == null) return;
             if (!e.Item.Enabled || !e.Item.Selected) return;
-            Graphics g = e.Graphics;
-            SmoothingMode prev = g.SmoothingMode;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            try {
-                float h = e.Item.Height;
-                float insetX = Math.Max(4f, h * 0.16f);
-                float insetY = Math.Max(1f, h * 0.04f);
-                float radius = Math.Max(4f, h * 0.18f);
-                RectangleF rect = new RectangleF(insetX, insetY, Math.Max(1f, e.Item.Width - insetX * 2f), Math.Max(1f, h - insetY * 2f));
-                using (var path = BuildRoundedRect(rect, radius)) {
-                    using (var fill = new SolidBrush(HoverBg)) {
-                        g.FillPath(fill, path);
-                    }
-                    using (var pen = new Pen(HoverBorder, 1f)) {
-                        g.DrawPath(pen, path);
-                    }
-                }
-            } finally {
-                g.SmoothingMode = prev;
+            Rectangle rect = new Rectangle(2, 0, Math.Max(1, e.Item.Width - 4), Math.Max(1, e.Item.Height));
+            using (var fill = new SolidBrush(HoverBg)) {
+                e.Graphics.FillRectangle(fill, rect);
             }
         }
 
@@ -1048,10 +999,8 @@ class ShengSurfaceMode : NativeWindow {
             if (e == null || e.Graphics == null || e.Item == null) return;
             int w = e.Item.Width;
             int y = e.Item.Height / 2;
-            int inset = Math.Max(10, (int)Math.Round(w * 0.03));
-            if (inset > 24) inset = 24;
             using (var pen = new Pen(SepColor, 1f)) {
-                e.Graphics.DrawLine(pen, inset, y, w - inset, y);
+                e.Graphics.DrawLine(pen, 8, y, w - 8, y);
             }
         }
 
@@ -1067,8 +1016,7 @@ class ShengSurfaceMode : NativeWindow {
                     c = MutedText;
                 }
             } else {
-                var mi = e.Item as ToolStripMenuItem;
-                c = (mi != null && mi.Checked) ? TextChecked : TextPrimary;
+                c = TextPrimary;
             }
             TextRenderer.DrawText(e.Graphics, e.Text, e.TextFont, e.TextRectangle, c, e.TextFormat);
         }
@@ -1104,26 +1052,19 @@ class ShengSurfaceMode : NativeWindow {
             if (e == null || e.Graphics == null) return;
             Rectangle box = e.ImageRectangle;
             int itemH = (e.Item != null && e.Item.Height > 0) ? e.Item.Height : box.Height;
-            float pillD = Math.Max(14f, Math.Min(itemH * 0.54f, Math.Max(box.Width, box.Height) * 0.66f));
-            float insetX = Math.Max(4f, itemH * 0.16f);
-            float minCx = insetX + pillD * 0.5f + Math.Max(3f, itemH * 0.10f);
-            float cx = Math.Max(box.X + box.Width * 0.5f + 1f, minCx);
+            // Clean standalone accent-blue checkmark: no circle, no box, crisp and unmistakable.
+            float glyph = Math.Max(11f, Math.Min(itemH * 0.44f, Math.Max(box.Width, box.Height) * 0.56f));
+            float cx = box.X + box.Width * 0.5f + 1f;
             float cy = itemH * 0.5f;
 
             Graphics g = e.Graphics;
             SmoothingMode prev = g.SmoothingMode;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             try {
-                // Soft translucent Fluent accent-blue circular badge (zero heavy border)
-                using (var pill = new SolidBrush(CheckPillBg)) {
-                    g.FillEllipse(pill, cx - pillD * 0.5f, cy - pillD * 0.5f, pillD, pillD);
-                }
-                // Crisp accent-blue checkmark optically centered inside the badge
-                float glyph = pillD * 0.58f;
-                float stroke = Math.Max(1.8f, pillD * 0.12f);
-                PointF p1 = new PointF(cx - glyph * 0.42f, cy + glyph * 0.04f);
-                PointF p2 = new PointF(cx - glyph * 0.11f, cy + glyph * 0.35f);
-                PointF p3 = new PointF(cx + glyph * 0.44f, cy - glyph * 0.31f);
+                float stroke = Math.Max(1.9f, glyph * 0.155f);
+                PointF p1 = new PointF(cx - glyph * 0.44f, cy + glyph * 0.04f);
+                PointF p2 = new PointF(cx - glyph * 0.11f, cy + glyph * 0.36f);
+                PointF p3 = new PointF(cx + glyph * 0.46f, cy - glyph * 0.33f);
                 using (var pen = new Pen(CheckStroke, stroke)) {
                     pen.StartCap = LineCap.Round;
                     pen.EndCap = LineCap.Round;
@@ -1146,7 +1087,6 @@ class ShengSurfaceMode : NativeWindow {
         menu = new ContextMenuStrip();
         menu.Renderer = MenuRenderer;
         menu.BackColor = MenuRenderer.MenuBg;
-        menu.HandleCreated += (s, e) => ApplyFluentMenuWindowStyle(menu, MenuRenderer.IsDark);
         var title = new ToolStripMenuItem("小米平板 6S Pro 硬件助手") { Enabled = false, Tag = "title" };
         statusItem = new ToolStripMenuItem("正在检测驱动...") { Enabled = false };
         areaItem = new ToolStripMenuItem("有效区: --") { Enabled = false };
@@ -1267,14 +1207,6 @@ class ShengSurfaceMode : NativeWindow {
 
         ApplyMenuDpi(Cursor.Position, true);
         menu.Opening += (s, e) => ApplyMenuDpi(Cursor.Position, true);
-        ToolStripMenuItem[] submenus = new ToolStripMenuItem[] {
-            menuPosture, menuAudioPreset, menuPenArea, menuPenMiddle, menuPenLower, menuKbdBacklight
-        };
-        foreach (ToolStripMenuItem sm in submenus) {
-            ToolStripDropDown dd = sm.DropDown;
-            dd.HandleCreated += (s, e) => ApplyFluentMenuWindowStyle(dd, MenuRenderer.IsDark);
-            dd.Opening += (s, e) => ApplyFluentMenuWindowStyle(dd, MenuRenderer.IsDark);
-        }
 
         currentIcon = BuildTrayIcon(currentMode, lastMenuDpi);
         tray = new NotifyIcon {
@@ -1319,7 +1251,6 @@ class ShengSurfaceMode : NativeWindow {
         dd.AutoSize = false;
         dd.AutoSize = true;
         dd.PerformLayout();
-        ApplyFluentMenuWindowStyle(dd, MenuRenderer.IsDark);
     }
 
     void ApplyMenuDpi(Point anchorPt, bool forceLayout) {
@@ -1384,7 +1315,6 @@ class ShengSurfaceMode : NativeWindow {
             menu.AutoSize = true;
             menu.PerformLayout();
         }
-        ApplyFluentMenuWindowStyle(menu, MenuRenderer.IsDark);
     }
 
     void OnDisplayChanged(object sender, EventArgs e) {
