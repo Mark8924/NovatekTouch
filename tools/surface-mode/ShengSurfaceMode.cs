@@ -933,26 +933,26 @@ class ShengSurfaceMode : NativeWindow {
         protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e) {
             if (e == null || e.Graphics == null) return;
             Rectangle box = e.ImageRectangle;
-            int side = Math.Max(16, Math.Min(e.Item != null ? e.Item.Height - 4 : box.Height, Math.Max(box.Width, box.Height)));
-            int cx = box.X + box.Width / 2;
-            int cy = (e.Item != null ? e.Item.Height / 2 : box.Y + box.Height / 2);
-            Rectangle r = new Rectangle(cx - side / 2, cy - side / 2, side, side);
+            int itemH = (e.Item != null && e.Item.Height > 0) ? e.Item.Height : box.Height;
+            // Windows 11 Fluent minimalist checkmark: no heavy box, slender balanced geometry (~46% of row height).
+            float glyph = Math.Max(11f, Math.Min(itemH * 0.46f, Math.Max(box.Width, box.Height) * 0.58f));
+            float cx = box.X + box.Width * 0.5f;
+            float cy = itemH * 0.5f;
+            float left = cx - glyph * 0.5f;
+            float top = cy - glyph * 0.5f;
 
             Graphics g = e.Graphics;
             SmoothingMode prev = g.SmoothingMode;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             try {
-                using (var bg = new SolidBrush(Color.FromArgb(42, 0, 120, 212))) {
-                    g.FillRectangle(bg, r);
-                }
-                using (var border = new Pen(Color.FromArgb(180, 0, 120, 212), Math.Max(1f, side / 18f))) {
-                    g.DrawRectangle(border, r);
-                }
-                float stroke = Math.Max(1.8f, side * 0.12f);
-                PointF p1 = new PointF(r.Left + side * 0.22f, r.Top + side * 0.52f);
-                PointF p2 = new PointF(r.Left + side * 0.43f, r.Top + side * 0.73f);
-                PointF p3 = new PointF(r.Left + side * 0.80f, r.Top + side * 0.28f);
-                using (var pen = new Pen(Color.FromArgb(0, 102, 192), stroke)) {
+                float stroke = Math.Max(1.5f, glyph * 0.125f);
+                PointF p1 = new PointF(left + glyph * 0.12f, top + glyph * 0.53f);
+                PointF p2 = new PointF(left + glyph * 0.39f, top + glyph * 0.78f);
+                PointF p3 = new PointF(left + glyph * 0.88f, top + glyph * 0.24f);
+                Color ink = (e.Item != null && e.Item.Selected)
+                    ? Color.FromArgb(0, 90, 158)
+                    : Color.FromArgb(32, 38, 48);
+                using (var pen = new Pen(ink, stroke)) {
                     pen.StartCap = LineCap.Round;
                     pen.EndCap = LineCap.Round;
                     pen.LineJoin = LineJoin.Round;
