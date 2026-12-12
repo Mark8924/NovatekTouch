@@ -893,6 +893,8 @@ class ShengSurfaceMode : NativeWindow {
     readonly ToolStripMenuItem[] audioPresetItems = new ToolStripMenuItem[6];
     readonly ToolStripMenuItem itemAudioEq;
     ShengAudioEq.AudioEqForm eqForm;
+    readonly ToolStripMenuItem itemGraphicsCompat;
+    ShengGraphicsCompat.GraphicsCompatForm gfxForm;
     readonly ToolStripMenuItem[] boldHeaders;
     readonly System.Windows.Forms.Timer syncTimer;
     uint lastMenuDpi;
@@ -1011,9 +1013,12 @@ class ShengSurfaceMode : NativeWindow {
         }
         itemAudioEq = new ToolStripMenuItem("打开专业参量调音台 (10 段 EQ)...", null, (s, e) => OpenAudioEqWindow());
 
+        var gfxTitle = new ToolStripMenuItem("图形与游戏加速") { Enabled = false };
+        itemGraphicsCompat = new ToolStripMenuItem("打开图形与单游戏加速中心 (OpenGL / DX9 / DX8 / DX7)...", null, (s, e) => OpenGraphicsCompatWindow());
+
         var itemExit = new ToolStripMenuItem("退出", null, (s, e) => Application.Exit());
 
-        boldHeaders = new ToolStripMenuItem[] { title, postureTitle, touchTitle, audioTitle, extTitle, penTitle, kbdTitle };
+        boldHeaders = new ToolStripMenuItem[] { title, postureTitle, touchTitle, audioTitle, gfxTitle, extTitle, penTitle, kbdTitle };
         menu.Items.Add(title);
         menu.Items.Add(statusItem);
         menu.Items.Add(areaItem);
@@ -1027,6 +1032,9 @@ class ShengSurfaceMode : NativeWindow {
         menu.Items.Add(audioTitle);
         menu.Items.Add(menuAudioPreset);
         menu.Items.Add(itemAudioEq);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(gfxTitle);
+        menu.Items.Add(itemGraphicsCompat);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(extTitle);
         menu.Items.Add(itemOff);
@@ -1278,6 +1286,42 @@ class ShengSurfaceMode : NativeWindow {
         }
     }
 
+    void OpenGraphicsCompatWindow() {
+        try {
+            if (gfxForm != null && !gfxForm.IsDisposed) {
+                if (gfxForm.WindowState == FormWindowState.Minimized) {
+                    ShowWindow(gfxForm.Handle, SwRestore);
+                    gfxForm.WindowState = FormWindowState.Normal;
+                } else {
+                    ShowWindow(gfxForm.Handle, SwShowNormal);
+                }
+                gfxForm.TopMost = true;
+                gfxForm.TopMost = false;
+                gfxForm.BringToFront();
+                SetForegroundWindow(gfxForm.Handle);
+                gfxForm.Activate();
+                return;
+            }
+            uint dpi = QueryLiveDpi(Cursor.Position);
+            gfxForm = new ShengGraphicsCompat.GraphicsCompatForm(dpi);
+            gfxForm.FormClosed += (s, e) => { gfxForm = null; };
+            gfxForm.Show();
+            ShowWindow(gfxForm.Handle, SwShowNormal);
+            gfxForm.TopMost = true;
+            gfxForm.TopMost = false;
+            gfxForm.BringToFront();
+            SetForegroundWindow(gfxForm.Handle);
+            gfxForm.Activate();
+        } catch (Exception ex) {
+            try {
+                System.IO.Directory.CreateDirectory(@"C:\WinSheng\logs");
+                System.IO.File.AppendAllText(@"C:\WinSheng\logs\gfx_ui.log",
+                    DateTime.Now.ToString("s") + " " + ex.ToString() + Environment.NewLine);
+            } catch {}
+            MessageBox.Show("无法打开图形与单游戏加速中心: " + ex.Message, "小米平板 6S Pro 硬件助手", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
     void SyncAudioEqMenu() {
         ShengAudioEq.EqProfile p;
         string err;
@@ -1459,6 +1503,9 @@ class ShengSurfaceMode : NativeWindow {
         if (eqForm != null && !eqForm.IsDisposed) {
             try { eqForm.Close(); } catch {}
         }
+        if (gfxForm != null && !gfxForm.IsDisposed) {
+            try { gfxForm.Close(); } catch {}
+        }
         SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
         syncTimer.Stop();
         syncTimer.Dispose();
@@ -1501,6 +1548,38 @@ class ShengSurfaceMode : NativeWindow {
             using (var f = new ShengAudioEq.AudioEqForm(dpi)) {
                 Application.Run(f);
             }
+            return 0;
+        }
+        if (args.Length >= 1 && args[0].Equals("--gfx", StringComparison.OrdinalIgnoreCase)) {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            uint dpi = QueryLiveDpi(Cursor.Position);
+            using (var f = new ShengGraphicsCompat.GraphicsCompatForm(dpi)) {
+                Application.Run(f);
+            }
+            return 0;
+        }
+        if (args.Length >= 1 && args[0].Equals("--gfx-status", StringComparison.OrdinalIgnoreCase)) {
+            ShengGraphicsCompat.OpenGlEngineState ogl = ShengGraphicsCompat.CompatManager.ReadOpenGlState();
+            var list = ShengGraphicsCompat.CompatManager.LoadEntries();
+            int en = 0;
+            for (int i = 0; i < list.Count; i++) if (list[i].Enabled) en++;
+            Console.WriteLine("GFX_OK ogl64={0} ogl32={1} nativeAvail={2} dxvkPack={3} ddrawPack={4} games={5} enabled={6}",
+                ogl.CurrentOgl64, ogl.CurrentOgl32, ogl.HasNativeFreedreno64 ? 1 : 0,
+                ShengGraphicsCompat.CompatManager.HasDxvkPack() ? 1 : 0,
+                ShengGraphicsCompat.CompatManager.HasCncDdrawPack() ? 1 : 0,
+                list.Count, en);
+            return 0;
+        }
+        if (args.Length >= 2 && args[0].Equals("--gfx-set-ogl", StringComparison.OrdinalIgnoreCase)) {
+            string mode = args[1].Trim().ToLowerInvariant();
+            bool useNative = (mode == "freedreno" || mode == "native" || mode == "1");
+            string err;
+            if (!ShengGraphicsCompat.CompatManager.TrySetOpenGlEngine(useNative, out err)) {
+                Console.Error.WriteLine(err ?? "failed");
+                return 1;
+            }
+            Console.WriteLine("OGL_SET_OK mode={0}", useNative ? "freedreno" : "zink");
             return 0;
         }
         if (args.Length >= 1 && args[0].Equals("--status", StringComparison.OrdinalIgnoreCase)) {

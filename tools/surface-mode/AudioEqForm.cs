@@ -718,7 +718,7 @@ public static class EqEngine {
     }
 }
 
-static class TouchInputHelper {
+public static class TouchInputHelper {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern bool SetProp(IntPtr hWnd, string lpString, IntPtr hData);
 
