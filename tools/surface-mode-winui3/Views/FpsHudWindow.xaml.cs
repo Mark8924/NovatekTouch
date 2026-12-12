@@ -110,7 +110,7 @@ public sealed partial class FpsHudWindow : Window
         var c = app.Config;
         var style = (w, h, c.Locked, c.Opacity);
         if (style == previous) return;
-        Native.HudStyle(Native.Handle(this), c.Locked, c.Opacity, w, h, Math.Min(h, (int)(34 * targetDpi * targetZoom)));
+        Native.HudStyle(Native.Handle(this), c.Locked, c.Opacity, w, h, Math.Min(h, (int)(12 * targetDpi * targetZoom)));
         previous = style;
     }
 

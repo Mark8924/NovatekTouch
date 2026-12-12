@@ -109,7 +109,7 @@ public sealed partial class GraphicsCompatPage : Page
     {
         Background = new SolidColorBrush(Windows.UI.Color.FromArgb(36, warning ? (byte)230 : (byte)26,
             warning ? (byte)132 : (byte)150, warning ? (byte)20 : (byte)220)),
-        Padding = new Thickness(10, 4, 10, 4), CornerRadius = new CornerRadius(12),
+        Padding = new Thickness(8, 3, 8, 3), CornerRadius = new CornerRadius(4),
         Child = new TextBlock { Text = text, FontSize = 13, TextWrapping = TextWrapping.Wrap }
     };
 

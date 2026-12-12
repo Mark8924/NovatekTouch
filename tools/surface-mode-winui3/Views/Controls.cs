@@ -31,8 +31,8 @@ internal sealed class Pills
             line.Children.Add(checks[i]);
             line.Children.Add(new TextBlock { Text = names[i], FontSize = 13 });
             var button = buttons[i] = new ToggleButton {
-                Content = line, MinHeight = 40, CornerRadius = new CornerRadius(20),
-                Padding = new Thickness(3, 4, 3, 4), HorizontalAlignment = HorizontalAlignment.Stretch
+                Content = line, MinHeight = 36, CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(6, 4, 6, 4), HorizontalAlignment = HorizontalAlignment.Stretch
             };
             AutomationProperties.SetName(button, names[i]);
             button.Click += (_, _) => { Select(selected); choose(index); };
@@ -128,11 +128,11 @@ internal sealed class HudOptions
                 };
                 b = chip;
             }
-            b.MinHeight = 40;
+            b.MinHeight = 36;
             b.FontSize = 13;
-            b.CornerRadius = new CornerRadius(18);
+            b.CornerRadius = new CornerRadius(4);
             b.HorizontalAlignment = HorizontalAlignment.Stretch;
-            b.Padding = new Thickness(4, 3, 4, 3);
+            b.Padding = new Thickness(6, 3, 6, 3);
             Grid.SetRow(b, i / columns);
             Grid.SetColumn(b, i % columns);
             grid.Children.Add(b);
