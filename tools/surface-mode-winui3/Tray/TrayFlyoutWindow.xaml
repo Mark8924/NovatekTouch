@@ -5,7 +5,7 @@
  <Grid x:Name="Root" RequestedTheme="Light" RowDefinitions="Auto,*,Auto" Padding="18,12,18,14" RowSpacing="10">
   <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
    <TextBlock Text="控制中心" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center"/>
-   <Border Grid.Column="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="16" Padding="10,6" VerticalAlignment="Center">
+   <Border Grid.Column="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="4" Padding="10,5" VerticalAlignment="Center">
     <TextBlock x:Name="Battery" FontWeight="SemiBold" FontSize="13"/>
    </Border>
    <Button Grid.Column="2" Click="ChangeTheme" AutomationProperties.Name="切换浅色或深色" ToolTipService.ToolTip="切换浅色或深色">

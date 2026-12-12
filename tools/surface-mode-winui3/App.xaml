@@ -8,8 +8,8 @@
     <controls:XamlControlsResources/>
    </ResourceDictionary.MergedDictionaries>
    <Style TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
-    <Setter Property="MinHeight" Value="40"/>
-    <Setter Property="CornerRadius" Value="8"/>
+    <Setter Property="MinHeight" Value="36"/>
+    <Setter Property="CornerRadius" Value="4"/>
    </Style>
    <Style TargetType="ToggleSwitch" BasedOn="{StaticResource DefaultToggleSwitchStyle}">
     <Setter Property="MinHeight" Value="40"/>
@@ -20,7 +20,7 @@
     <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}"/>
     <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}"/>
     <Setter Property="BorderThickness" Value="1"/>
-    <Setter Property="CornerRadius" Value="12"/>
+    <Setter Property="CornerRadius" Value="8"/>
     <Setter Property="Padding" Value="20,16"/>
    </Style>
    <Style x:Key="Section" TargetType="TextBlock">

@@ -44,8 +44,8 @@ public sealed partial class TrayFlyoutWindow : Window
     {
         var (area, scale) = Native.WorkArea();
         const int margin = 12;
-        int w = Math.Min((int)Math.Round(468 * scale), area.Right - area.Left - 2 * margin);
-        int h = Math.Min((int)Math.Round(788 * scale), area.Bottom - area.Top - 2 * margin);
+        int w = Math.Min((int)Math.Round(456 * scale), area.Right - area.Left - 2 * margin);
+        int h = Math.Min((int)Math.Round(728 * scale), area.Bottom - area.Top - 2 * margin);
         AppWindow.MoveAndResize(new RectInt32(area.Right - w - margin, area.Bottom - h - margin, w, h));
         Activate();
         Native.SetForegroundWindow(Native.Handle(this));
