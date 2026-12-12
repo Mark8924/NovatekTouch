@@ -24,6 +24,12 @@ class ShengSurfaceMode : NativeWindow {
     const string RegKbdBacklightOn = "KeyboardBacklightOn";
     const string RegSlatePolicy = "SlatePolicy";
     const string RegTouchHighResp = "TouchHighResponse";
+    const string RegPrimeCapKhz = "PrimeCapKhz";
+    const uint IoctlPerfSetPrimeCap = 0x80002018U;
+    const uint IoctlPerfGetPrimeCap = 0x8000201CU;
+    const uint PrimeCapFull = 0U;          // 3.19 GHz uncapped
+    const uint PrimeCapBalanced = 2726400U; // 2.73 GHz (drops 1 L3 tier 1689->1478 MHz)
+    const uint PrimeCapQuiet = 2342400U;    // 2.34 GHz quiet/battery
     const string DriverSlateRegPath = @"SYSTEM\CurrentControlSet\Services\NanosicKeyboard\Parameters";
     const string PriorityControlRegPath = @"SYSTEM\CurrentControlSet\Control\PriorityControl";
     const string LegacyTabletSwitchRegPath = @"Software\ShengTabletSwitch";
@@ -168,6 +174,12 @@ class ShengSurfaceMode : NativeWindow {
     static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
     [DllImport("shell32.dll")]
     static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool DeviceIoControl(
+        SafeFileHandle hDevice, uint dwIoControlCode,
+        byte[] lpInBuffer, int nInBufferSize,
+        byte[] lpOutBuffer, int nOutBufferSize,
+        out int lpBytesReturned, IntPtr lpOverlapped);
     [DllImport("hid.dll", SetLastError = true)]
     static extern bool HidD_SetFeature(SafeFileHandle handle, byte[] data, int size);
     [DllImport("hid.dll", SetLastError = true)]
@@ -659,6 +671,61 @@ class ShengSurfaceMode : NativeWindow {
         } catch {}
     }
 
+    static uint LoadSavedPrimeCapKhz() {
+        try {
+            using (var k = Registry.CurrentUser.OpenSubKey(RegPath)) {
+                if (k != null) {
+                    object v = k.GetValue(RegPrimeCapKhz);
+                    if (v is int && (int)v >= 0) return (uint)(int)v;
+                }
+            }
+        } catch {}
+        return PrimeCapFull;
+    }
+
+    static void SavePrimeCapKhz(uint capKhz) {
+        try {
+            using (var k = Registry.CurrentUser.CreateSubKey(RegPath)) {
+                if (k != null) k.SetValue(RegPrimeCapKhz, unchecked((int)capKhz), RegistryValueKind.DWord);
+            }
+        } catch {}
+    }
+
+    static bool PushPrimeCapToDriver(uint capKhz) {
+        try {
+            using (var h = CreateFile(@"\\.\SM8550Perf", 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
+                if (h.IsInvalid) return false;
+                byte[] buf = BitConverter.GetBytes(capKhz);
+                int ret;
+                return DeviceIoControl(h, IoctlPerfSetPrimeCap, buf, 4, null, 0, out ret, IntPtr.Zero);
+            }
+        } catch {
+            return false;
+        }
+    }
+
+    static bool ReadPrimeCapFromDriver(out uint capKhz) {
+        capKhz = PrimeCapFull;
+        try {
+            using (var h = CreateFile(@"\\.\SM8550Perf", 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
+                if (h.IsInvalid) return false;
+                byte[] buf = new byte[4];
+                int ret;
+                if (!DeviceIoControl(h, IoctlPerfGetPrimeCap, null, 0, buf, 4, out ret, IntPtr.Zero) || ret < 4) return false;
+                capKhz = BitConverter.ToUInt32(buf, 0);
+                return true;
+            }
+        } catch {
+            return false;
+        }
+    }
+
+    static string PrimeCapShortLabel(uint capKhz) {
+        if (capKhz == 0U || capKhz >= 3000000U) return "满血性能 (3.19 GHz)";
+        if (capKhz >= 2500000U) return "冷静均衡 (2.73 GHz)";
+        return "静音省电 (2.34 GHz)";
+    }
+
     static bool PushTouchHighRespToDriver(bool enabled) {
         string path = FindCol06Path();
         if (path == null) return false;
@@ -888,6 +955,9 @@ class ShengSurfaceMode : NativeWindow {
     readonly ToolStripMenuItem[] kbdItems = new ToolStripMenuItem[5];
     readonly ToolStripMenuItem menuPosture;
     readonly ToolStripMenuItem[] postureItems = new ToolStripMenuItem[3];
+    readonly ToolStripMenuItem menuPerfMode;
+    readonly ToolStripMenuItem[] perfItems = new ToolStripMenuItem[3];
+    static readonly uint[] PerfCapPresets = new uint[] { PrimeCapFull, PrimeCapBalanced, PrimeCapQuiet };
     readonly ToolStripMenuItem itemTouchHighResp;
     readonly ToolStripMenuItem menuAudioPreset;
     readonly ToolStripMenuItem[] audioPresetItems = new ToolStripMenuItem[7];
@@ -1108,6 +1178,19 @@ class ShengSurfaceMode : NativeWindow {
         menuPosture.DropDownItems.Add(new ToolStripMenuItem("一键切换（平板 ↔ 桌面）", null, (s, e) => TogglePosture()));
         menuPosture.DropDownItems.Add(new ToolStripMenuItem("修复桌面图标间距", null, (s, e) => FixDesktopIconSpacing(true)));
 
+        menuPerfMode = new ToolStripMenuItem("性能与温控: 检测中...");
+        string[] perfLabels = new string[] {
+            "满血性能（X3 全速 3.19 GHz）",
+            "冷静均衡（X3 封顶 2.73 GHz · 推荐降温）",
+            "静音省电（X3 封顶 2.34 GHz · 长续航）"
+        };
+        for (int i = 0; i < PerfCapPresets.Length; i++) {
+            uint cap = PerfCapPresets[i];
+            var it = new ToolStripMenuItem(perfLabels[i], null, (s, e) => SelectPerfCap(cap));
+            perfItems[i] = it;
+            menuPerfMode.DropDownItems.Add(it);
+        }
+
         var touchTitle = new ToolStripMenuItem("触控屏") { Enabled = false };
         itemTouchHighResp = new ToolStripMenuItem("触控高响应（防休眠常驻，减少首触延迟）", null, (s, e) => ToggleTouchHighResp());
 
@@ -1178,6 +1261,7 @@ class ShengSurfaceMode : NativeWindow {
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(postureTitle);
         menu.Items.Add(menuPosture);
+        menu.Items.Add(menuPerfMode);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(touchTitle);
         menu.Items.Add(itemTouchHighResp);
@@ -1293,6 +1377,7 @@ class ShengSurfaceMode : NativeWindow {
                 }
             }
             ApplyDropDownStyle(menuPosture, menuRegularFont, imgPx, padY, padOuter, sepPad);
+            ApplyDropDownStyle(menuPerfMode, menuRegularFont, imgPx, padY, padOuter, sepPad);
             ApplyDropDownStyle(menuAudioPreset, menuRegularFont, imgPx, padY, padOuter, sepPad);
             ApplyDropDownStyle(menuPenArea, menuRegularFont, imgPx, padY, padOuter, sepPad);
             ApplyDropDownStyle(menuPenMiddle, menuRegularFont, imgPx, padY, padOuter, sepPad);
@@ -1307,6 +1392,7 @@ class ShengSurfaceMode : NativeWindow {
         } else {
             menu.BackColor = MenuRenderer.MenuBg;
             ApplyDropDownStyle(menuPosture, menuRegularFont, imgPx, padY, padOuter, sepPad);
+            ApplyDropDownStyle(menuPerfMode, menuRegularFont, imgPx, padY, padOuter, sepPad);
             ApplyDropDownStyle(menuAudioPreset, menuRegularFont, imgPx, padY, padOuter, sepPad);
             ApplyDropDownStyle(menuPenArea, menuRegularFont, imgPx, padY, padOuter, sepPad);
             ApplyDropDownStyle(menuPenMiddle, menuRegularFont, imgPx, padY, padOuter, sepPad);
@@ -1606,12 +1692,38 @@ class ShengSurfaceMode : NativeWindow {
         }
     }
 
+    void SelectPerfCap(uint capKhz) {
+        SavePrimeCapKhz(capKhz);
+        PushPrimeCapToDriver(capKhz);
+        SyncPerfMenu();
+    }
+
+    void SyncPerfMenu() {
+        uint saved = LoadSavedPrimeCapKhz();
+        uint live;
+        bool ok = ReadPrimeCapFromDriver(out live);
+        if (ok && live != saved) {
+            PushPrimeCapToDriver(saved);
+            live = saved;
+        }
+        uint shown = ok ? live : saved;
+        menuPerfMode.Text = ok ? ("性能与温控: " + PrimeCapShortLabel(shown)) : "性能与温控: 等待 SM8550Perf v2.3.3+";
+        for (int i = 0; i < PerfCapPresets.Length; i++) {
+            if (perfItems[i] != null) {
+                if (i == 0) perfItems[i].Checked = (shown == 0U || shown >= 3000000U);
+                else if (i == 1) perfItems[i].Checked = (shown >= 2500000U && shown < 3000000U);
+                else perfItems[i].Checked = (shown > 0U && shown < 2500000U);
+            }
+        }
+    }
+
     void SyncWithDriver() {
         currentMode = LoadSavedMode();
         currentAreaPct = LoadSavedAreaPct();
         SyncPenButtonMenu();
         SyncKeyboardBacklight(false);
         SyncPostureMenu(true);
+        SyncPerfMenu();
         SyncAudioEqMenu();
         int w, h;
         QueryPrimaryPixels(out w, out h);
@@ -1802,6 +1914,28 @@ class ShengSurfaceMode : NativeWindow {
                 kbdStr, savedKbd >= 0 ? (savedKbd + "%") : "default",
                 slate == 0 ? "tablet" : "desktop", SlatePolicyArgName(pol), hrStr);
             return 0;
+        }
+        if (args.Length >= 1 && args[0].Equals("--perf", StringComparison.OrdinalIgnoreCase)) {
+            uint live;
+            bool ok = ReadPrimeCapFromDriver(out live);
+            if (args.Length == 1 || args[1].Equals("status", StringComparison.OrdinalIgnoreCase)) {
+                Console.WriteLine("primeCapKhz={0} saved={1} driver={2}", ok ? live : 0U, LoadSavedPrimeCapKhz(), ok ? "ok" : "unavailable");
+                return ok ? 0 : 1;
+            }
+            string raw = args[1].Trim().ToLowerInvariant();
+            uint target;
+            if (raw == "full" || raw == "max" || raw == "0") target = PrimeCapFull;
+            else if (raw == "balanced" || raw == "cool" || raw == "1") target = PrimeCapBalanced;
+            else if (raw == "quiet" || raw == "battery" || raw == "2") target = PrimeCapQuiet;
+            else {
+                Console.Error.WriteLine("Usage: ShengSurfaceMode.exe --perf full|balanced|quiet|status");
+                return 2;
+            }
+            SavePrimeCapKhz(target);
+            bool pushed = PushPrimeCapToDriver(target);
+            PostMessage(new IntPtr(0xFFFF), WmSyncMsg, IntPtr.Zero, IntPtr.Zero);
+            Console.WriteLine("Perf profile set: {0} ({1} kHz, applied={2})", PrimeCapShortLabel(target), target, pushed ? 1 : 0);
+            return pushed ? 0 : 3;
         }
         if (args.Length >= 1 && args[0].Equals("--touch-high", StringComparison.OrdinalIgnoreCase)) {
             bool wHr, aHr;
