@@ -56,7 +56,7 @@ public class EqProfile {
     public EqBand[] Bands;
 
     public EqProfile() {
-        Name = "PixelOS 原厂";
+        Name = "PixelOS 原厂均衡";
         PresetId = 0;
         Active = true;
         TweeterTrimDb = 6;
@@ -79,6 +79,96 @@ public class EqProfile {
             p.Bands[i] = Bands[i] != null ? Bands[i].Clone() : new EqBand(EqFilterType.Peaking, false, 1000, 0, 1.0);
         }
         return p;
+    }
+}
+
+public class EqTheme {
+    public bool IsDark;
+    public Color FormBg, TopBg, PanelBg, StripBg, StatusBg;
+    public Color GraphBgTop, GraphBgBot, GraphGrid, GraphZero, GraphBorder, GraphLabel;
+    public Color TextPrimary, TextSecondary, TextMuted;
+    public Color ControlBg, ControlBorder, ButtonBg, ButtonHover, AccentBg, AccentBorder, AccentText;
+    public Color DangerBg, OkText, WarnText, RefCurve, MainCurve, BypassCurve;
+    public Color BandSelBg, BandSelBorder, BandOnBg, BandOnBorder, BandOffBg, BandOffBorder, NodeText;
+
+    public static EqTheme CreateDark() {
+        return new EqTheme {
+            IsDark = true,
+            FormBg = Color.FromArgb(20, 24, 33),
+            TopBg = Color.FromArgb(28, 34, 46),
+            PanelBg = Color.FromArgb(25, 31, 42),
+            StripBg = Color.FromArgb(18, 22, 30),
+            StatusBg = Color.FromArgb(15, 19, 26),
+            GraphBgTop = Color.FromArgb(21, 27, 38),
+            GraphBgBot = Color.FromArgb(13, 17, 24),
+            GraphGrid = Color.FromArgb(38, 47, 62),
+            GraphZero = Color.FromArgb(84, 100, 128),
+            GraphBorder = Color.FromArgb(56, 68, 90),
+            GraphLabel = Color.FromArgb(152, 166, 190),
+            TextPrimary = Color.FromArgb(236, 241, 249),
+            TextSecondary = Color.FromArgb(180, 194, 214),
+            TextMuted = Color.FromArgb(115, 128, 148),
+            ControlBg = Color.FromArgb(38, 46, 62),
+            ControlBorder = Color.FromArgb(72, 86, 112),
+            ButtonBg = Color.FromArgb(44, 54, 72),
+            ButtonHover = Color.FromArgb(58, 70, 94),
+            AccentBg = Color.FromArgb(14, 116, 144),
+            AccentBorder = Color.FromArgb(56, 189, 248),
+            AccentText = Color.FromArgb(56, 189, 248),
+            DangerBg = Color.FromArgb(153, 27, 27),
+            OkText = Color.FromArgb(74, 222, 128),
+            WarnText = Color.FromArgb(248, 113, 113),
+            RefCurve = Color.FromArgb(251, 146, 60),
+            MainCurve = Color.FromArgb(56, 189, 248),
+            BypassCurve = Color.FromArgb(130, 142, 160),
+            BandSelBg = Color.FromArgb(14, 116, 144),
+            BandSelBorder = Color.FromArgb(56, 189, 248),
+            BandOnBg = Color.FromArgb(36, 45, 62),
+            BandOnBorder = Color.FromArgb(66, 80, 106),
+            BandOffBg = Color.FromArgb(24, 29, 39),
+            BandOffBorder = Color.FromArgb(44, 52, 68),
+            NodeText = Color.FromArgb(15, 20, 28)
+        };
+    }
+
+    public static EqTheme CreateLight() {
+        return new EqTheme {
+            IsDark = false,
+            FormBg = Color.FromArgb(244, 246, 250),
+            TopBg = Color.FromArgb(255, 255, 255),
+            PanelBg = Color.FromArgb(249, 250, 252),
+            StripBg = Color.FromArgb(236, 240, 246),
+            StatusBg = Color.FromArgb(232, 236, 243),
+            GraphBgTop = Color.FromArgb(255, 255, 255),
+            GraphBgBot = Color.FromArgb(245, 248, 252),
+            GraphGrid = Color.FromArgb(222, 228, 238),
+            GraphZero = Color.FromArgb(148, 163, 184),
+            GraphBorder = Color.FromArgb(196, 206, 220),
+            GraphLabel = Color.FromArgb(71, 85, 105),
+            TextPrimary = Color.FromArgb(20, 28, 40),
+            TextSecondary = Color.FromArgb(62, 74, 92),
+            TextMuted = Color.FromArgb(128, 140, 158),
+            ControlBg = Color.FromArgb(242, 246, 251),
+            ControlBorder = Color.FromArgb(164, 178, 198),
+            ButtonBg = Color.FromArgb(236, 240, 247),
+            ButtonHover = Color.FromArgb(220, 228, 240),
+            AccentBg = Color.FromArgb(2, 132, 199),
+            AccentBorder = Color.FromArgb(3, 105, 161),
+            AccentText = Color.FromArgb(2, 110, 175),
+            DangerBg = Color.FromArgb(220, 38, 38),
+            OkText = Color.FromArgb(21, 128, 61),
+            WarnText = Color.FromArgb(185, 28, 28),
+            RefCurve = Color.FromArgb(234, 88, 12),
+            MainCurve = Color.FromArgb(2, 132, 199),
+            BypassCurve = Color.FromArgb(148, 163, 184),
+            BandSelBg = Color.FromArgb(2, 132, 199),
+            BandSelBorder = Color.FromArgb(3, 105, 161),
+            BandOnBg = Color.FromArgb(255, 255, 255),
+            BandOnBorder = Color.FromArgb(186, 198, 214),
+            BandOffBg = Color.FromArgb(232, 236, 243),
+            BandOffBorder = Color.FromArgb(208, 216, 226),
+            NodeText = Color.FromArgb(255, 255, 255)
+        };
     }
 }
 
@@ -138,29 +228,17 @@ public static class EqEngine {
 
         switch (b.Type) {
             case EqFilterType.HighPass:
-                b0 = (1.0 + cw) * 0.5;
-                b1 = -(1.0 + cw);
-                b2 = (1.0 + cw) * 0.5;
-                a0 = 1.0 + alpha;
-                a1 = -2.0 * cw;
-                a2 = 1.0 - alpha;
+                b0 = (1.0 + cw) * 0.5; b1 = -(1.0 + cw); b2 = (1.0 + cw) * 0.5;
+                a0 = 1.0 + alpha; a1 = -2.0 * cw; a2 = 1.0 - alpha;
                 break;
             case EqFilterType.LowPass:
-                b0 = (1.0 - cw) * 0.5;
-                b1 = 1.0 - cw;
-                b2 = (1.0 - cw) * 0.5;
-                a0 = 1.0 + alpha;
-                a1 = -2.0 * cw;
-                a2 = 1.0 - alpha;
+                b0 = (1.0 - cw) * 0.5; b1 = 1.0 - cw; b2 = (1.0 - cw) * 0.5;
+                a0 = 1.0 + alpha; a1 = -2.0 * cw; a2 = 1.0 - alpha;
                 break;
             case EqFilterType.Peaking: {
                 double A = Math.Pow(10.0, g / 40.0);
-                b0 = 1.0 + alpha * A;
-                b1 = -2.0 * cw;
-                b2 = 1.0 - alpha * A;
-                a0 = 1.0 + alpha / A;
-                a1 = -2.0 * cw;
-                a2 = 1.0 - alpha / A;
+                b0 = 1.0 + alpha * A; b1 = -2.0 * cw; b2 = 1.0 - alpha * A;
+                a0 = 1.0 + alpha / A; a1 = -2.0 * cw; a2 = 1.0 - alpha / A;
                 break;
             }
             case EqFilterType.LowShelf: {
@@ -191,10 +269,8 @@ public static class EqEngine {
 
     public static double EvalBiquadDb(BiquadD c, double freqHz) {
         double w = 2.0 * Math.PI * freqHz / SampleRate;
-        double cw = Math.Cos(w);
-        double sw = Math.Sin(w);
-        double c2w = Math.Cos(2.0 * w);
-        double s2w = Math.Sin(2.0 * w);
+        double cw = Math.Cos(w), sw = Math.Sin(w);
+        double c2w = Math.Cos(2.0 * w), s2w = Math.Sin(2.0 * w);
         double nr = c.b0 + c.b1 * cw + c.b2 * c2w;
         double ni = -(c.b1 * sw + c.b2 * s2w);
         double dr = 1.0 + c.a1 * cw + c.a2 * c2w;
@@ -226,8 +302,7 @@ public static class EqEngine {
         if (n == 0) return 0.0;
         double peak = -100.0;
         const int steps = 200;
-        double logMin = Math.Log10(20.0);
-        double logMax = Math.Log10(22000.0);
+        double logMin = Math.Log10(20.0), logMax = Math.Log10(22000.0);
         for (int s = 0; s <= steps; s++) {
             double f = Math.Pow(10.0, logMin + (logMax - logMin) * s / steps);
             double db = 0.0;
@@ -255,7 +330,6 @@ public static class EqEngine {
             uint preQ15 = (uint)Math.Max(0, Math.Min(65536, (int)Math.Round(Math.Pow(10.0, preDb / 20.0) * 32768.0)));
             uint trim = (uint)Math.Max(0, Math.Min(18, p.TweeterTrimDb));
 
-            // Pack active stages first for DSP speed, keep full 10-slot metadata in original band slots
             var activeCoeffs = new List<BiquadD>();
             for (int i = 0; i < 10; i++) {
                 if (p.Bands[i] != null && p.Bands[i].Enabled && p.Bands[i].Type != EqFilterType.Bypass) {
@@ -309,10 +383,9 @@ public static class EqEngine {
             uint mode = br.ReadUInt32();
             uint trim = br.ReadUInt32();
             uint preQ15 = br.ReadUInt32();
-            br.ReadUInt32(); // num_stages
+            br.ReadUInt32();
             uint presetId = br.ReadUInt32();
 
-            // Skip 10 * 20 bytes of Q5.27 coefficients
             ms.Seek(32 + 200, SeekOrigin.Begin);
 
             var p = new EqProfile();
@@ -403,7 +476,7 @@ public static class EqEngine {
         p.SoftLimiter = true;
 
         switch (id) {
-            case 0: // PixelOS sheng speaker_landscape exact
+            case 0:
                 p.TweeterTrimDb = 6;
                 p.Bands = new EqBand[] {
                     new EqBand(EqFilterType.HighPass,  true,    70,  0.0, 0.71),
@@ -418,7 +491,7 @@ public static class EqEngine {
                     new EqBand(EqFilterType.Peaking,   false,14000,  0.0, 1.00)
                 };
                 break;
-            case 1: // 流行人声
+            case 1:
                 p.TweeterTrimDb = 5;
                 p.Bands = new EqBand[] {
                     new EqBand(EqFilterType.HighPass,  true,    75,  0.0, 0.71),
@@ -433,7 +506,7 @@ public static class EqEngine {
                     new EqBand(EqFilterType.Peaking,   false,14000,  0.0, 1.00)
                 };
                 break;
-            case 2: // 音游清脆
+            case 2:
                 p.TweeterTrimDb = 4;
                 p.Bands = new EqBand[] {
                     new EqBand(EqFilterType.HighPass,  true,    80,  0.0, 0.71),
@@ -448,7 +521,7 @@ public static class EqEngine {
                     new EqBand(EqFilterType.Peaking,   false,14000,  0.0, 1.00)
                 };
                 break;
-            case 3: // 影院低音
+            case 3:
                 p.TweeterTrimDb = 7;
                 p.Bands = new EqBand[] {
                     new EqBand(EqFilterType.HighPass,  true,    55,  0.0, 0.71),
@@ -463,7 +536,7 @@ public static class EqEngine {
                     new EqBand(EqFilterType.Peaking,   false,14000,  0.0, 1.00)
                 };
                 break;
-            case 4: // 柔和护耳
+            case 4:
                 p.TweeterTrimDb = 8;
                 p.Bands = new EqBand[] {
                     new EqBand(EqFilterType.HighPass,  true,    70,  0.0, 0.71),
@@ -478,7 +551,7 @@ public static class EqEngine {
                     new EqBand(EqFilterType.Peaking,   false,14000,  0.0, 1.00)
                 };
                 break;
-            default: // 5: 原始直出 (Bypass)
+            default:
                 p = BuildPreset(0);
                 p.PresetId = 5;
                 p.Name = GetPresetNameById(5);
@@ -489,7 +562,6 @@ public static class EqEngine {
         return p;
     }
 
-    // EqualizerAPO / AutoEQ .txt import
     public static EqProfile ImportEqualizerApo(string text, string name) {
         var p = BuildPreset(0);
         p.PresetId = 255;
@@ -550,16 +622,39 @@ public static class EqEngine {
         return sb.ToString();
     }
 
-    // Custom user presets storage (%AppData%\WinSheng\audio_eq_presets.ini)
-    static string GetCustomPresetFile() {
+    static string GetUserDir() {
         string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "WinSheng");
         try { Directory.CreateDirectory(dir); } catch {}
-        return Path.Combine(dir, "audio_eq_presets.ini");
+        return dir;
+    }
+
+    public static bool LoadDarkThemePreference() {
+        try {
+            string p = Path.Combine(GetUserDir(), "audio_eq_theme.txt");
+            if (File.Exists(p)) {
+                string s = File.ReadAllText(p, Encoding.UTF8).Trim().ToLowerInvariant();
+                if (s == "light") return false;
+                if (s == "dark") return true;
+            }
+            using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", false)) {
+                if (k != null) {
+                    object v = k.GetValue("AppsUseLightTheme");
+                    if (v is int) return ((int)v == 0);
+                }
+            }
+        } catch {}
+        return true;
+    }
+
+    public static void SaveDarkThemePreference(bool isDark) {
+        try {
+            File.WriteAllText(Path.Combine(GetUserDir(), "audio_eq_theme.txt"), isDark ? "dark" : "light", Encoding.UTF8);
+        } catch {}
     }
 
     public static List<EqProfile> LoadCustomPresets() {
         var list = new List<EqProfile>();
-        string path = GetCustomPresetFile();
+        string path = Path.Combine(GetUserDir(), "audio_eq_presets.ini");
         if (!File.Exists(path)) return list;
         try {
             string[] lines = File.ReadAllLines(path, Encoding.UTF8);
@@ -597,7 +692,7 @@ public static class EqEngine {
     }
 
     public static void SaveCustomPresets(List<EqProfile> list) {
-        string path = GetCustomPresetFile();
+        string path = Path.Combine(GetUserDir(), "audio_eq_presets.ini");
         var sb = new StringBuilder();
         sb.AppendLine("# WinSheng Custom Speaker EQ Presets");
         foreach (EqProfile p in list) {
@@ -626,14 +721,15 @@ public static class EqEngine {
 public class EqGraphControl : Control {
     public EqProfile Profile;
     public EqProfile ReferenceProfile;
+    public EqTheme Theme;
     public bool ShowReference = true;
     public int SelectedBand = 0;
     public event Action<int> BandSelected;
-    public event Action<int, bool> BandChanged; // (bandIdx, isCommit)
+    public event Action<int, bool> BandChanged;
 
     int dragBand = -1;
     int hoverBand = -1;
-    readonly float dpiScale;
+    readonly float uiScale;
 
     static readonly double[] FreqGrid = new double[] { 20, 30, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000 };
     static readonly string[] FreqLabels = new string[] { "20", "30", "50", "100", "200", "500", "1k", "2k", "5k", "10k", "20k" };
@@ -644,25 +740,25 @@ public class EqGraphControl : Control {
     const double MaxDb = 16.0;
 
     static readonly Color[] BandColors = new Color[] {
-        Color.FromArgb(248, 113, 113), Color.FromArgb(251, 146, 60),
-        Color.FromArgb(250, 204, 21),  Color.FromArgb(74, 222, 128),
-        Color.FromArgb(45, 212, 191),  Color.FromArgb(56, 189, 248),
-        Color.FromArgb(129, 140, 248), Color.FromArgb(192, 132, 252),
-        Color.FromArgb(244, 114, 182), Color.FromArgb(148, 163, 184)
+        Color.FromArgb(239, 68, 68),   Color.FromArgb(249, 115, 22),
+        Color.FromArgb(234, 179, 8),   Color.FromArgb(34, 197, 94),
+        Color.FromArgb(20, 184, 166),  Color.FromArgb(14, 165, 233),
+        Color.FromArgb(99, 102, 241),  Color.FromArgb(168, 85, 247),
+        Color.FromArgb(236, 72, 153),  Color.FromArgb(100, 116, 139)
     };
 
-    public EqGraphControl(float scale) {
-        dpiScale = scale;
+    public EqGraphControl(float scale, EqTheme theme) {
+        uiScale = scale;
+        Theme = theme;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        BackColor = Color.FromArgb(18, 22, 30);
     }
 
     RectangleF PlotRect() {
-        float ml = 42f * dpiScale;
-        float mr = 16f * dpiScale;
-        float mt = 14f * dpiScale;
-        float mb = 26f * dpiScale;
-        return new RectangleF(ml, mt, Math.Max(40f, Width - ml - mr), Math.Max(40f, Height - mt - mb));
+        float ml = 46f * uiScale;
+        float mr = 18f * uiScale;
+        float mt = 28f * uiScale; // dedicated top space for HUD readout (never overlaps nodes)
+        float mb = 26f * uiScale;
+        return new RectangleF(ml, mt, Math.Max(80f, Width - ml - mr), Math.Max(60f, Height - mt - mb));
     }
 
     float FreqToX(double f, RectangleF r) {
@@ -695,7 +791,7 @@ public class EqGraphControl : Control {
     int HitTestBand(Point pt) {
         if (Profile == null) return -1;
         RectangleF r = PlotRect();
-        float hitR = 14f * dpiScale;
+        float hitR = 14f * uiScale;
         int best = -1;
         float bestD = hitR * hitR;
         for (int i = 0; i < 10; i++) {
@@ -789,31 +885,52 @@ public class EqGraphControl : Control {
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
 
+        EqTheme th = Theme ?? EqTheme.CreateDark();
         RectangleF r = PlotRect();
-        using (var bg = new LinearGradientBrush(ClientRectangle, Color.FromArgb(20, 25, 35), Color.FromArgb(13, 17, 24), 90f)) {
-            g.FillRectangle(bg, ClientRectangle);
+        if (ClientRectangle.Width > 0 && ClientRectangle.Height > 0) {
+            using (var bg = new LinearGradientBrush(ClientRectangle, th.GraphBgTop, th.GraphBgBot, 90f)) {
+                g.FillRectangle(bg, ClientRectangle);
+            }
         }
 
-        using (var gridPen = new Pen(Color.FromArgb(36, 44, 58), 1f))
-        using (var zeroPen = new Pen(Color.FromArgb(80, 96, 122), 1.2f))
-        using (var labelFont = new Font("Segoe UI", 8.5f * dpiScale, FontStyle.Regular, GraphicsUnit.Pixel))
-        using (var labelBrush = new SolidBrush(Color.FromArgb(140, 154, 176))) {
-            // dB gridlines
+        // Top HUD line cleanly above the plot box
+        if (Profile != null) {
+            double peak = EqEngine.ComputePeakRawDb(Profile);
+            double pre = EqEngine.ComputeEffectivePreGainDb(Profile);
+            string leftHint = "拖拽节点调频点/增益 · 滚轮调 Q · 双击开关";
+            string hud = Profile.Active
+                ? string.Format(CultureInfo.InvariantCulture, "峰值 {0:+0.0;-0.0;0.0} dB  |  前级 {1:+0.0;-0.0;0.0} dB  |  高音 -{2} dB", peak, pre, Profile.TweeterTrimDb)
+                : "当前：原始直出 Bypass（已关闭全部 EQ 与高音衰减）";
+            using (var hf = new Font("Microsoft YaHei UI", 11.5f * uiScale, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var hb = new SolidBrush(th.TextSecondary))
+            using (var mb = new SolidBrush(th.TextMuted)) {
+                SizeF szR = g.MeasureString(hud, hf);
+                g.DrawString(hud, hf, hb, r.Right - szR.Width, 5f * uiScale);
+                SizeF szL = g.MeasureString(leftHint, hf);
+                if (r.Left + szL.Width + 16f * uiScale < r.Right - szR.Width) {
+                    g.DrawString(leftHint, hf, mb, r.Left, 5f * uiScale);
+                }
+            }
+        }
+
+        using (var gridPen = new Pen(th.GraphGrid, 1f))
+        using (var zeroPen = new Pen(th.GraphZero, 1.3f))
+        using (var labelFont = new Font("Segoe UI", 11f * uiScale, FontStyle.Regular, GraphicsUnit.Pixel))
+        using (var labelBrush = new SolidBrush(th.GraphLabel)) {
             foreach (double db in DbGrid) {
                 float y = DbToY(db, r);
                 g.DrawLine(Math.Abs(db) < 0.01 ? zeroPen : gridPen, r.Left, y, r.Right, y);
                 string s = (db > 0 ? "+" : "") + ((int)db).ToString();
                 SizeF sz = g.MeasureString(s, labelFont);
-                g.DrawString(s, labelFont, labelBrush, r.Left - sz.Width - 5f * dpiScale, y - sz.Height * 0.5f);
+                g.DrawString(s, labelFont, labelBrush, r.Left - sz.Width - 6f * uiScale, y - sz.Height * 0.5f);
             }
-            // Frequency gridlines
             for (int i = 0; i < FreqGrid.Length; i++) {
                 float x = FreqToX(FreqGrid[i], r);
                 g.DrawLine(gridPen, x, r.Top, x, r.Bottom);
                 SizeF sz = g.MeasureString(FreqLabels[i], labelFont);
-                g.DrawString(FreqLabels[i], labelFont, labelBrush, x - sz.Width * 0.5f, r.Bottom + 4f * dpiScale);
+                g.DrawString(FreqLabels[i], labelFont, labelBrush, x - sz.Width * 0.5f, r.Bottom + 4f * uiScale);
             }
-            using (var borderPen = new Pen(Color.FromArgb(52, 63, 82), 1f)) {
+            using (var borderPen = new Pen(th.GraphBorder, 1f)) {
                 g.DrawRectangle(borderPen, r.Left, r.Top, r.Width, r.Height);
             }
         }
@@ -821,9 +938,9 @@ public class EqGraphControl : Control {
         if (Profile == null) return;
 
         g.SetClip(r);
-        int samples = Math.Max(120, (int)(r.Width / 2));
+        int samples = Math.Max(140, (int)(r.Width / 2));
 
-        // 1. PixelOS Reference dashed curve
+        // 1. PixelOS reference dashed curve
         if (ShowReference && ReferenceProfile != null) {
             PointF[] refPts = new PointF[samples + 1];
             for (int i = 0; i <= samples; i++) {
@@ -831,13 +948,13 @@ public class EqGraphControl : Control {
                 double db = EqEngine.EvalProfileDb(ReferenceProfile, XToFreq(x, r), false);
                 refPts[i] = new PointF(x, DbToY(db, r));
             }
-            using (var refPen = new Pen(Color.FromArgb(135, 251, 146, 60), 1.4f * dpiScale)) {
+            using (var refPen = new Pen(Color.FromArgb(th.IsDark ? 150 : 185, th.RefCurve), 1.5f * uiScale)) {
                 refPen.DashStyle = DashStyle.Dash;
                 g.DrawLines(refPen, refPts);
             }
         }
 
-        // 2. Selected band shaded curve
+        // 2. Selected band fill & outline
         if (SelectedBand >= 0 && SelectedBand < 10 && Profile.Bands[SelectedBand] != null && Profile.Bands[SelectedBand].Enabled) {
             EqEngine.BiquadD sbq = EqEngine.ComputeBiquad(Profile.Bands[SelectedBand]);
             PointF[] bPts = new PointF[samples + 3];
@@ -850,8 +967,8 @@ public class EqGraphControl : Control {
             }
             bPts[samples + 2] = new PointF(r.Right, y0);
             Color bc = BandColors[SelectedBand % BandColors.Length];
-            using (var br = new SolidBrush(Color.FromArgb(42, bc))) g.FillPolygon(br, bPts);
-            using (var bp = new Pen(Color.FromArgb(170, bc), 1.3f * dpiScale)) {
+            using (var br = new SolidBrush(Color.FromArgb(th.IsDark ? 42 : 34, bc))) g.FillPolygon(br, bPts);
+            using (var bp = new Pen(Color.FromArgb(175, bc), 1.4f * uiScale)) {
                 PointF[] linePts = new PointF[samples + 1];
                 Array.Copy(bPts, 1, linePts, 0, samples + 1);
                 g.DrawLines(bp, linePts);
@@ -871,13 +988,13 @@ public class EqGraphControl : Control {
             fillPts[i + 1] = pt;
         }
         fillPts[samples + 2] = new PointF(r.Right, zeroY);
-        Color mainCol = Profile.Active ? Color.FromArgb(56, 189, 248) : Color.FromArgb(120, 130, 148);
-        using (var fb = new SolidBrush(Color.FromArgb(32, mainCol))) g.FillPolygon(fb, fillPts);
-        using (var glow = new Pen(Color.FromArgb(75, mainCol), 4.5f * dpiScale)) g.DrawLines(glow, totPts);
-        using (var mp = new Pen(mainCol, 2.2f * dpiScale)) g.DrawLines(mp, totPts);
+        Color mainCol = Profile.Active ? th.MainCurve : th.BypassCurve;
+        using (var fb = new SolidBrush(Color.FromArgb(th.IsDark ? 34 : 26, mainCol))) g.FillPolygon(fb, fillPts);
+        using (var glow = new Pen(Color.FromArgb(th.IsDark ? 70 : 48, mainCol), 4.5f * uiScale)) g.DrawLines(glow, totPts);
+        using (var mp = new Pen(mainCol, 2.3f * uiScale)) g.DrawLines(mp, totPts);
 
         // 4. Band control nodes
-        using (var numFont = new Font("Segoe UI", 8.5f * dpiScale, FontStyle.Bold, GraphicsUnit.Pixel)) {
+        using (var numFont = new Font("Segoe UI", 10.5f * uiScale, FontStyle.Bold, GraphicsUnit.Pixel)) {
             for (int i = 0; i < 10; i++) {
                 EqBand b = Profile.Bands[i];
                 if (b == null) continue;
@@ -885,10 +1002,10 @@ public class EqGraphControl : Control {
                 PointF pt = BandNodePos(i, r);
                 bool sel = (i == SelectedBand);
                 bool hov = (i == hoverBand);
-                float rad = (sel || hov ? 10.5f : 8.5f) * dpiScale;
-                Color c = b.Enabled ? BandColors[i % BandColors.Length] : Color.FromArgb(100, 116, 139);
+                float rad = (sel || hov ? 10.5f : 8.5f) * uiScale;
+                Color c = b.Enabled ? BandColors[i % BandColors.Length] : th.TextMuted;
                 if (sel) {
-                    using (var ring = new Pen(Color.White, 2.0f * dpiScale)) {
+                    using (var ring = new Pen(th.IsDark ? Color.White : Color.FromArgb(20, 28, 40), 2.0f * uiScale)) {
                         g.DrawEllipse(ring, pt.X - rad - 2f, pt.Y - rad - 2f, (rad + 2f) * 2f, (rad + 2f) * 2f);
                     }
                 }
@@ -897,24 +1014,89 @@ public class EqGraphControl : Control {
                 }
                 string txt = (i + 1).ToString();
                 SizeF sz = g.MeasureString(txt, numFont);
-                using (var tb = new SolidBrush(Color.FromArgb(15, 20, 28))) {
+                using (var tb = new SolidBrush(th.NodeText)) {
                     g.DrawString(txt, numFont, tb, pt.X - sz.Width * 0.5f, pt.Y - sz.Height * 0.5f);
                 }
             }
         }
         g.ResetClip();
+    }
+}
 
-        // 5. Top-right HUD badge
-        double peak = EqEngine.ComputePeakRawDb(Profile);
-        double pre = EqEngine.ComputeEffectivePreGainDb(Profile);
-        string hud = Profile.Active
-            ? string.Format(CultureInfo.InvariantCulture, "峰值 {0:+0.0;-0.0;0.0} dB  |  前级 {1:+0.0;-0.0;0.0} dB  |  高音 -{2} dB  (滚轮调 Q / 双击开关)", peak, pre, Profile.TweeterTrimDb)
-            : "当前：原始直出 Bypass（已关闭全部 EQ 与高音衰减）";
-        using (var hf = new Font("Segoe UI", 9f * dpiScale, FontStyle.Regular, GraphicsUnit.Pixel))
-        using (var hb = new SolidBrush(Color.FromArgb(185, 200, 220))) {
-            SizeF sz = g.MeasureString(hud, hf);
-            g.DrawString(hud, hf, hb, r.Right - sz.Width - 6f * dpiScale, r.Top + 4f * dpiScale);
+public class ThemedPicker : Button {
+    public readonly List<string> Items = new List<string>();
+    int selectedIndex = -1;
+    public EqTheme Theme;
+    public string EmptyText = "自定义";
+    public event EventHandler SelectedIndexChanged;
+
+    public int SelectedIndex {
+        get { return selectedIndex; }
+        set {
+            int next = (value >= -1 && value < Items.Count) ? value : -1;
+            if (selectedIndex != next) {
+                selectedIndex = next;
+                UpdateCaption();
+                if (SelectedIndexChanged != null) SelectedIndexChanged(this, EventArgs.Empty);
+            } else {
+                UpdateCaption();
+            }
         }
+    }
+
+    public ThemedPicker() {
+        FlatStyle = FlatStyle.Flat;
+        TextAlign = ContentAlignment.MiddleLeft;
+        Padding = new Padding(8, 0, 22, 0);
+        Click += OnOpenMenu;
+    }
+
+    public void UpdateCaption() {
+        string label = (selectedIndex >= 0 && selectedIndex < Items.Count) ? Items[selectedIndex] : EmptyText;
+        Text = label;
+        Invalidate();
+    }
+
+    public void ApplyTheme(EqTheme th) {
+        Theme = th;
+        BackColor = th.ControlBg;
+        ForeColor = th.TextPrimary;
+        FlatAppearance.BorderColor = th.ControlBorder;
+        FlatAppearance.MouseOverBackColor = th.ButtonHover;
+        Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs pevent) {
+        base.OnPaint(pevent);
+        EqTheme th = Theme ?? EqTheme.CreateDark();
+        int ax = Width - 16;
+        int ay = Height / 2 - 2;
+        Point[] tri = new Point[] { new Point(ax - 4, ay), new Point(ax + 4, ay), new Point(ax, ay + 5) };
+        pevent.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using (var br = new SolidBrush(th.TextSecondary)) {
+            pevent.Graphics.FillPolygon(br, tri);
+        }
+    }
+
+    void OnOpenMenu(object sender, EventArgs e) {
+        if (Items.Count == 0) return;
+        EqTheme th = Theme ?? EqTheme.CreateDark();
+        var cm = new ContextMenuStrip {
+            Font = Font,
+            BackColor = th.ControlBg,
+            ForeColor = th.TextPrimary,
+            ShowImageMargin = false
+        };
+        for (int i = 0; i < Items.Count; i++) {
+            int idx = i;
+            var it = new ToolStripMenuItem(Items[i]) {
+                BackColor = (idx == selectedIndex) ? th.AccentBg : th.ControlBg,
+                ForeColor = (idx == selectedIndex) ? Color.White : th.TextPrimary
+            };
+            it.Click += (s, ev) => { SelectedIndex = idx; };
+            cm.Items.Add(it);
+        }
+        cm.Show(this, new Point(0, Height));
     }
 }
 
@@ -927,28 +1109,36 @@ public class AudioEqForm : Form {
     bool suppressEvents;
     int selectedBand;
     int lastPushTick;
+    EqTheme theme;
 
-    readonly float dpiScale;
-    readonly ComboBox cbPreset;
-    readonly Button btnSavePreset, btnDelPreset, btnImportApo, btnExportApo, btnReset, btnAb;
+    readonly float uiScale;
+    readonly TableLayoutPanel topGrid, inspGrid, hwGrid;
+    readonly Panel statusPanel;
+    readonly TableLayoutPanel bandStrip;
+    readonly Label lblPreset, lblType, lblF, lblG, lblQ, lblHwTitle, lblTweeterVal, lblPreGainVal, lblStatus;
+    readonly ThemedPicker cbPreset, cbFilterType;
+    readonly Button btnSavePreset, btnDelPreset, btnImportApo, btnExportApo, btnReset, btnTheme, btnAb;
     readonly EqGraphControl graph;
     readonly Button[] bandButtons = new Button[10];
 
-    readonly CheckBox chkBandEn;
-    readonly ComboBox cbFilterType;
-    readonly TrackBar tbFreq, tbGain, tbQ;
+    readonly CheckBox chkBandEn, chkAutoPre, chkSoftClip, chkShowRef;
+    readonly TrackBar tbFreq, tbGain, tbQ, tbTweeter, tbPreGain;
     readonly NumericUpDown nudFreq, nudGain, nudQ;
-
-    readonly TrackBar tbTweeter, tbPreGain;
-    readonly Label lblTweeterVal, lblPreGainVal, lblStatus;
-    readonly CheckBox chkAutoPre, chkSoftClip, chkShowRef;
 
     public event Action<EqProfile> ProfileApplied;
 
     static int S(int v, float s) { return (int)Math.Round(v * s); }
 
     public AudioEqForm(uint liveDpi) {
-        dpiScale = Math.Max(1.0f, liveDpi / 96.0f);
+        AutoScaleMode = AutoScaleMode.None;
+        Rectangle wa = Screen.FromPoint(Cursor.Position).WorkingArea;
+        float rawScale = Math.Max(1.0f, liveDpi / 96.0f);
+        // Fit comfortably inside the monitor working area (leaves margin so nothing ever gets clipped)
+        float maxScaleW = Math.Max(0.85f, (wa.Width - 60f) / 1020f);
+        float maxScaleH = Math.Max(0.85f, (wa.Height - 60f) / 700f);
+        uiScale = Math.Max(0.85f, Math.Min(rawScale, Math.Min(maxScaleW, maxScaleH)));
+
+        theme = EqEngine.LoadDarkThemePreference() ? EqTheme.CreateDark() : EqTheme.CreateLight();
         refPixelOs = EqEngine.BuildPreset(0);
         customPresets = EqEngine.LoadCustomPresets();
 
@@ -958,88 +1148,176 @@ public class AudioEqForm : Form {
         }
 
         Text = "小米平板 6S Pro · 外放专业参量调音台 (10 段 PEQ + 6 扬声器硬件控制)";
-        BackColor = Color.FromArgb(24, 29, 39);
-        ForeColor = Color.FromArgb(230, 236, 245);
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(S(860, dpiScale), S(620, dpiScale));
-        ClientSize = new Size(S(940, dpiScale), S(660, dpiScale));
-        Font = new Font("Microsoft YaHei UI", 9.5f * dpiScale, FontStyle.Regular, GraphicsUnit.Pixel);
+        int wantW = Math.Min(S(1020, uiScale), Math.Max(760, wa.Width - 40));
+        int wantH = Math.Min(S(700, uiScale), Math.Max(560, wa.Height - 40));
+        MinimumSize = new Size(Math.Min(S(880, uiScale), wantW), Math.Min(S(580, uiScale), wantH));
+        ClientSize = new Size(wantW, wantH);
+        Font = new Font("Microsoft YaHei UI", 12.5f * uiScale, FontStyle.Regular, GraphicsUnit.Pixel);
 
-        // Top toolbar
-        var topPanel = new Panel { Dock = DockStyle.Top, Height = S(46, dpiScale), BackColor = Color.FromArgb(30, 36, 48), Padding = new Padding(S(10, dpiScale), S(8, dpiScale), S(10, dpiScale), S(6, dpiScale)) };
-        var lblPreset = new Label { Text = "预设:", AutoSize = true, Left = S(10, dpiScale), Top = S(13, dpiScale), ForeColor = Color.FromArgb(180, 194, 214) };
-        cbPreset = new ComboBox { Left = S(52, dpiScale), Top = S(9, dpiScale), Width = S(185, dpiScale), DropDownStyle = ComboBoxStyle.DropDownList, BackColor = Color.FromArgb(40, 48, 64), ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
-        btnSavePreset = MakeBtn("保存预设", S(245, dpiScale), S(8, dpiScale), S(82, dpiScale));
-        btnDelPreset = MakeBtn("删除", S(333, dpiScale), S(8, dpiScale), S(56, dpiScale));
-        btnImportApo = MakeBtn("导入 APO", S(398, dpiScale), S(8, dpiScale), S(84, dpiScale));
-        btnExportApo = MakeBtn("导出 APO", S(488, dpiScale), S(8, dpiScale), S(84, dpiScale));
-        btnReset = MakeBtn("恢复原厂", S(580, dpiScale), S(8, dpiScale), S(84, dpiScale));
-        btnAb = MakeBtn("A/B 对比: 调音中", S(676, dpiScale), S(8, dpiScale), S(148, dpiScale));
-        btnAb.BackColor = Color.FromArgb(14, 116, 144);
+        // 1. Top responsive toolbar (TableLayoutPanel: never clips at any width/DPI)
+        topGrid = new TableLayoutPanel {
+            Dock = DockStyle.Top,
+            Height = S(48, uiScale),
+            ColumnCount = 9,
+            RowCount = 1,
+            Padding = new Padding(S(8, uiScale), S(7, uiScale), S(8, uiScale), S(7, uiScale))
+        };
+        topGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));           // 0: label
+        topGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));      // 1: preset combo stretches cleanly
+        topGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(82, uiScale)));  // 2: Save
+        topGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(58, uiScale)));  // 3: Del
+        topGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(84, uiScale)));  // 4: Import
+        topGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(84, uiScale)));  // 5: Export
+        topGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(82, uiScale)));  // 6: Reset
+        topGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(82, uiScale)));  // 7: Theme
+        topGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(146, uiScale))); // 8: A/B
 
-        topPanel.Controls.AddRange(new Control[] { lblPreset, cbPreset, btnSavePreset, btnDelPreset, btnImportApo, btnExportApo, btnReset, btnAb });
+        lblPreset = new Label { Text = "预设:", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(2, 0, S(6, uiScale), 0) };
+        cbPreset = MakeOwnerDrawCombo();
+        btnSavePreset = MakeGridBtn("保存预设");
+        btnDelPreset = MakeGridBtn("删除");
+        btnImportApo = MakeGridBtn("导入 APO");
+        btnExportApo = MakeGridBtn("导出 APO");
+        btnReset = MakeGridBtn("恢复原厂");
+        btnTheme = MakeGridBtn(theme.IsDark ? "浅色模式" : "深色模式");
+        btnAb = MakeGridBtn("A/B: 调音生效");
 
-        // Bottom hardware & status bar
-        var statusPanel = new Panel { Dock = DockStyle.Bottom, Height = S(28, dpiScale), BackColor = Color.FromArgb(18, 22, 30) };
-        lblStatus = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(S(12, dpiScale), 0, 0, 0), ForeColor = Color.FromArgb(148, 163, 184) };
+        topGrid.Controls.Add(lblPreset, 0, 0);
+        topGrid.Controls.Add(cbPreset, 1, 0);
+        topGrid.Controls.Add(btnSavePreset, 2, 0);
+        topGrid.Controls.Add(btnDelPreset, 3, 0);
+        topGrid.Controls.Add(btnImportApo, 4, 0);
+        topGrid.Controls.Add(btnExportApo, 5, 0);
+        topGrid.Controls.Add(btnReset, 6, 0);
+        topGrid.Controls.Add(btnTheme, 7, 0);
+        topGrid.Controls.Add(btnAb, 8, 0);
+
+        // 2. Status bar (Bottom)
+        statusPanel = new Panel { Dock = DockStyle.Bottom, Height = S(28, uiScale) };
+        lblStatus = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(S(12, uiScale), 0, S(12, uiScale), 0) };
         statusPanel.Controls.Add(lblStatus);
 
-        var hwPanel = new Panel { Dock = DockStyle.Bottom, Height = S(82, dpiScale), BackColor = Color.FromArgb(28, 34, 46), Padding = new Padding(S(12, dpiScale), S(6, dpiScale), S(12, dpiScale), S(6, dpiScale)) };
-        var lblHwTitle = new Label { Text = "6S Pro 硬件高音衰减 (TLH/BLH):", AutoSize = true, Left = S(12, dpiScale), Top = S(12, dpiScale), ForeColor = Color.FromArgb(180, 194, 214) };
-        tbTweeter = new TrackBar { Left = S(222, dpiScale), Top = S(6, dpiScale), Width = S(170, dpiScale), Minimum = 0, Maximum = 18, TickFrequency = 3, Height = S(32, dpiScale) };
-        lblTweeterVal = new Label { Left = S(396, dpiScale), Top = S(12, dpiScale), Width = S(125, dpiScale), ForeColor = Color.FromArgb(56, 189, 248) };
+        // 3. Hardware & master acoustic panel (Bottom, responsive 2-row TableLayoutPanel)
+        hwGrid = new TableLayoutPanel {
+            Dock = DockStyle.Bottom,
+            Height = S(90, uiScale),
+            ColumnCount = 4,
+            RowCount = 2,
+            Padding = new Padding(S(12, uiScale), S(6, uiScale), S(12, uiScale), S(6, uiScale))
+        };
+        hwGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
+        hwGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
+        hwGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(240, uiScale))); // labels / checkbox
+        hwGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45f));              // trackbars
+        hwGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(185, uiScale))); // live dB readouts (generous width)
+        hwGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55f));              // right toggles
 
-        chkAutoPre = new CheckBox { Text = "自动防削波前级", Left = S(12, dpiScale), Top = S(46, dpiScale), AutoSize = true, ForeColor = Color.White };
-        tbPreGain = new TrackBar { Left = S(150, dpiScale), Top = S(40, dpiScale), Width = S(170, dpiScale), Minimum = -120, Maximum = 60, TickFrequency = 20, Height = S(32, dpiScale) };
-        lblPreGainVal = new Label { Left = S(326, dpiScale), Top = S(46, dpiScale), Width = S(90, dpiScale), ForeColor = Color.FromArgb(56, 189, 248) };
+        lblHwTitle = new Label { Text = "6S Pro 硬件高音衰减 (TLH/BLH):", AutoSize = true, Anchor = AnchorStyles.Left };
+        tbTweeter = new TrackBar { Dock = DockStyle.Fill, Minimum = 0, Maximum = 18, TickFrequency = 3, AutoSize = false, Margin = new Padding(S(4, uiScale), S(2, uiScale), S(6, uiScale), S(2, uiScale)) };
+        lblTweeterVal = new Label { AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(S(4, uiScale), 0, S(8, uiScale), 0) };
+        chkSoftClip = new CheckBox { Text = "透明软限幅 (防大动态破音)", AutoSize = true, Anchor = AnchorStyles.Left };
 
-        chkSoftClip = new CheckBox { Text = "透明软限幅 (防大动态破音)", Left = S(540, dpiScale), Top = S(12, dpiScale), AutoSize = true, ForeColor = Color.White };
-        chkShowRef = new CheckBox { Text = "显示 PixelOS 原厂参考曲线 (橙色虚线)", Left = S(540, dpiScale), Top = S(46, dpiScale), AutoSize = true, Checked = true, ForeColor = Color.FromArgb(251, 146, 60) };
-        hwPanel.Controls.AddRange(new Control[] { lblHwTitle, tbTweeter, lblTweeterVal, chkAutoPre, tbPreGain, lblPreGainVal, chkSoftClip, chkShowRef });
+        chkAutoPre = new CheckBox { Text = "自动防削波前级 (Auto Pre-Gain)", AutoSize = true, Anchor = AnchorStyles.Left };
+        tbPreGain = new TrackBar { Dock = DockStyle.Fill, Minimum = -120, Maximum = 60, TickFrequency = 20, AutoSize = false, Margin = new Padding(S(4, uiScale), S(2, uiScale), S(6, uiScale), S(2, uiScale)) };
+        lblPreGainVal = new Label { AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(S(4, uiScale), 0, S(8, uiScale), 0) };
+        chkShowRef = new CheckBox { Text = "显示 PixelOS 原厂参考曲线 (橙色虚线)", AutoSize = true, Checked = true, Anchor = AnchorStyles.Left };
 
-        // Band inspector panel
-        var inspPanel = new Panel { Dock = DockStyle.Bottom, Height = S(112, dpiScale), BackColor = Color.FromArgb(22, 27, 37) };
-        chkBandEn = new CheckBox { Text = "启用本段", Left = S(14, dpiScale), Top = S(14, dpiScale), AutoSize = true, ForeColor = Color.White };
-        var lblType = new Label { Text = "类型:", Left = S(110, dpiScale), Top = S(15, dpiScale), AutoSize = true, ForeColor = Color.FromArgb(180, 194, 214) };
-        cbFilterType = new ComboBox { Left = S(152, dpiScale), Top = S(11, dpiScale), Width = S(145, dpiScale), DropDownStyle = ComboBoxStyle.DropDownList, BackColor = Color.FromArgb(40, 48, 64), ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
-        cbFilterType.Items.AddRange(new object[] { "Bypass (直通)", "Peaking (峰值)", "Low-Shelf (低架)", "High-Shelf (高架)", "High-Pass (高通)", "Low-Pass (低通)" });
+        hwGrid.Controls.Add(lblHwTitle, 0, 0);
+        hwGrid.Controls.Add(tbTweeter, 1, 0);
+        hwGrid.Controls.Add(lblTweeterVal, 2, 0);
+        hwGrid.Controls.Add(chkSoftClip, 3, 0);
+        hwGrid.Controls.Add(chkAutoPre, 0, 1);
+        hwGrid.Controls.Add(tbPreGain, 1, 1);
+        hwGrid.Controls.Add(lblPreGainVal, 2, 1);
+        hwGrid.Controls.Add(chkShowRef, 3, 1);
 
-        int yRow2 = S(52, dpiScale);
-        var lblF = new Label { Text = "频率 (Hz)", Left = S(14, dpiScale), Top = yRow2, AutoSize = true, ForeColor = Color.FromArgb(180, 194, 214) };
-        tbFreq = new TrackBar { Left = S(82, dpiScale), Top = yRow2 - S(6, dpiScale), Width = S(140, dpiScale), Minimum = 0, Maximum = 1000, TickStyle = TickStyle.None };
-        nudFreq = new NumericUpDown { Left = S(226, dpiScale), Top = yRow2 - S(2, dpiScale), Width = S(72, dpiScale), Minimum = 20, Maximum = 20000, Increment = 10, BackColor = Color.FromArgb(40, 48, 64), ForeColor = Color.White };
+        // 4. Band inspector panel (Bottom, responsive 2-row x 9-col TableLayoutPanel)
+        inspGrid = new TableLayoutPanel {
+            Dock = DockStyle.Bottom,
+            Height = S(98, uiScale),
+            ColumnCount = 9,
+            RowCount = 2,
+            Padding = new Padding(S(12, uiScale), S(6, uiScale), S(12, uiScale), S(6, uiScale))
+        };
+        inspGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(38, uiScale)));
+        inspGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        inspGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));                // 0: 频率 / 启用
+        inspGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34f));            // 1: tbFreq
+        inspGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(82, uiScale)));// 2: nudFreq
+        inspGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));                // 3: 增益
+        inspGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34f));            // 4: tbGain
+        inspGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(78, uiScale)));// 5: nudGain
+        inspGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));                // 6: Q值
+        inspGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32f));            // 7: tbQ
+        inspGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(78, uiScale)));// 8: nudQ
 
-        var lblG = new Label { Text = "增益 (dB)", Left = S(314, dpiScale), Top = yRow2, AutoSize = true, ForeColor = Color.FromArgb(180, 194, 214) };
-        tbGain = new TrackBar { Left = S(382, dpiScale), Top = yRow2 - S(6, dpiScale), Width = S(140, dpiScale), Minimum = -150, Maximum = 150, TickStyle = TickStyle.None };
-        nudGain = new NumericUpDown { Left = S(526, dpiScale), Top = yRow2 - S(2, dpiScale), Width = S(68, dpiScale), Minimum = -15, Maximum = 15, DecimalPlaces = 1, Increment = 0.5m, BackColor = Color.FromArgb(40, 48, 64), ForeColor = Color.White };
+        chkBandEn = new CheckBox { Text = "启用本段", AutoSize = true, Anchor = AnchorStyles.Left };
+        lblType = new Label { Text = "滤波器类型:", AutoSize = true, Anchor = AnchorStyles.Right, Margin = new Padding(S(12, uiScale), 0, S(6, uiScale), 0) };
+        cbFilterType = MakeOwnerDrawCombo();
+        cbFilterType.Items.AddRange(new string[] { "Bypass (直通)", "Peaking (峰值)", "Low-Shelf (低架)", "High-Shelf (高架)", "High-Pass (高通)", "Low-Pass (低通)" });
 
-        var lblQ = new Label { Text = "Q 值", Left = S(612, dpiScale), Top = yRow2, AutoSize = true, ForeColor = Color.FromArgb(180, 194, 214) };
-        tbQ = new TrackBar { Left = S(652, dpiScale), Top = yRow2 - S(6, dpiScale), Width = S(130, dpiScale), Minimum = 0, Maximum = 1000, TickStyle = TickStyle.None };
-        nudQ = new NumericUpDown { Left = S(788, dpiScale), Top = yRow2 - S(2, dpiScale), Width = S(66, dpiScale), Minimum = 0.25m, Maximum = 8.00m, DecimalPlaces = 2, Increment = 0.05m, BackColor = Color.FromArgb(40, 48, 64), ForeColor = Color.White };
+        lblF = new Label { Text = "频率 (Hz):", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, S(4, uiScale), 0) };
+        tbFreq = new TrackBar { Dock = DockStyle.Fill, Minimum = 0, Maximum = 1000, TickStyle = TickStyle.None, AutoSize = false, Margin = new Padding(2, S(4, uiScale), 4, 2) };
+        nudFreq = new NumericUpDown { Dock = DockStyle.Fill, Minimum = 20, Maximum = 20000, Increment = 10, Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(2, S(6, uiScale), S(10, uiScale), 2) };
 
-        inspPanel.Controls.AddRange(new Control[] { chkBandEn, lblType, cbFilterType, lblF, tbFreq, nudFreq, lblG, tbGain, nudGain, lblQ, tbQ, nudQ });
+        lblG = new Label { Text = "增益 (dB):", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(S(4, uiScale), 0, S(4, uiScale), 0) };
+        tbGain = new TrackBar { Dock = DockStyle.Fill, Minimum = -150, Maximum = 150, TickStyle = TickStyle.None, AutoSize = false, Margin = new Padding(2, S(4, uiScale), 4, 2) };
+        nudGain = new NumericUpDown { Dock = DockStyle.Fill, Minimum = -15, Maximum = 15, DecimalPlaces = 1, Increment = 0.5m, Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(2, S(6, uiScale), S(10, uiScale), 2) };
 
-        // Band selector strip (10 buttons)
-        var bandStrip = new TableLayoutPanel { Dock = DockStyle.Bottom, Height = S(46, dpiScale), ColumnCount = 10, RowCount = 1, BackColor = Color.FromArgb(18, 22, 30), Padding = new Padding(S(6, dpiScale), S(4, dpiScale), S(6, dpiScale), S(4, dpiScale)) };
+        lblQ = new Label { Text = "Q 值:", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(S(4, uiScale), 0, S(4, uiScale), 0) };
+        tbQ = new TrackBar { Dock = DockStyle.Fill, Minimum = 0, Maximum = 1000, TickStyle = TickStyle.None, AutoSize = false, Margin = new Padding(2, S(4, uiScale), 4, 2) };
+        nudQ = new NumericUpDown { Dock = DockStyle.Fill, Minimum = 0.25m, Maximum = 8.00m, DecimalPlaces = 2, Increment = 0.05m, Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(2, S(6, uiScale), 2, 2) };
+
+        inspGrid.Controls.Add(chkBandEn, 0, 0);
+        inspGrid.SetColumnSpan(chkBandEn, 2);
+        inspGrid.Controls.Add(lblType, 2, 0);
+        inspGrid.SetColumnSpan(lblType, 2);
+        inspGrid.Controls.Add(cbFilterType, 4, 0);
+        inspGrid.SetColumnSpan(cbFilterType, 3);
+
+        inspGrid.Controls.Add(lblF, 0, 1);
+        inspGrid.Controls.Add(tbFreq, 1, 1);
+        inspGrid.Controls.Add(nudFreq, 2, 1);
+        inspGrid.Controls.Add(lblG, 3, 1);
+        inspGrid.Controls.Add(tbGain, 4, 1);
+        inspGrid.Controls.Add(nudGain, 5, 1);
+        inspGrid.Controls.Add(lblQ, 6, 1);
+        inspGrid.Controls.Add(tbQ, 7, 1);
+        inspGrid.Controls.Add(nudQ, 8, 1);
+
+        // 5. Band selector strip (10 clean equal-width buttons)
+        bandStrip = new TableLayoutPanel {
+            Dock = DockStyle.Bottom,
+            Height = S(52, uiScale),
+            ColumnCount = 10,
+            RowCount = 1,
+            Padding = new Padding(S(8, uiScale), S(5, uiScale), S(8, uiScale), S(5, uiScale))
+        };
         for (int i = 0; i < 10; i++) {
             bandStrip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 10f));
             int idx = i;
-            var btn = new Button { Dock = DockStyle.Fill, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(34, 41, 56), ForeColor = Color.White, Margin = new Padding(S(3, dpiScale), 0, S(3, dpiScale), 0), Font = new Font("Segoe UI", 8.5f * dpiScale, FontStyle.Regular, GraphicsUnit.Pixel) };
-            btn.FlatAppearance.BorderColor = Color.FromArgb(58, 70, 92);
+            var btn = new Button {
+                Dock = DockStyle.Fill,
+                FlatStyle = FlatStyle.Flat,
+                Margin = new Padding(S(3, uiScale), 0, S(3, uiScale), 0),
+                Font = new Font("Segoe UI", 10.5f * uiScale, FontStyle.Regular, GraphicsUnit.Pixel),
+                TextAlign = ContentAlignment.MiddleCenter
+            };
             btn.Click += (s, e) => SelectBand(idx);
             bandButtons[i] = btn;
             bandStrip.Controls.Add(btn, i, 0);
         }
 
-        // Main frequency graph
-        graph = new EqGraphControl(dpiScale) { Dock = DockStyle.Fill, Profile = profile, ReferenceProfile = refPixelOs };
+        // 6. Main frequency response graph (fills remaining center area)
+        graph = new EqGraphControl(uiScale, theme) { Dock = DockStyle.Fill, Profile = profile, ReferenceProfile = refPixelOs };
 
         Controls.Add(graph);
         Controls.Add(bandStrip);
-        Controls.Add(inspPanel);
-        Controls.Add(hwPanel);
+        Controls.Add(inspGrid);
+        Controls.Add(hwGrid);
         Controls.Add(statusPanel);
-        Controls.Add(topPanel);
+        Controls.Add(topGrid);
 
         // Wire events
         cbPreset.SelectedIndexChanged += OnPresetPicked;
@@ -1048,6 +1326,7 @@ public class AudioEqForm : Form {
         btnImportApo.Click += OnImportApo;
         btnExportApo.Click += OnExportApo;
         btnReset.Click += OnReset;
+        btnTheme.Click += OnToggleTheme;
         btnAb.Click += OnToggleAb;
 
         graph.BandSelected += idx => SelectBand(idx);
@@ -1082,14 +1361,87 @@ public class AudioEqForm : Form {
 
         RebuildPresetCombo();
         SelectBand(0);
+        ApplyTheme();
         RefreshAllUi();
         lblStatus.Text = string.IsNullOrEmpty(initErr) ? @"已实时连接 QcomAudio 内核调音引擎 (\\.\WinShengAudioEq)" : ("离线预览: " + initErr);
     }
 
-    Button MakeBtn(string text, int x, int y, int w) {
-        var b = new Button { Text = text, Left = x, Top = y, Width = w, Height = S(28, dpiScale), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(46, 56, 74), ForeColor = Color.White };
-        b.FlatAppearance.BorderColor = Color.FromArgb(72, 86, 112);
-        return b;
+    Button MakeGridBtn(string text) {
+        return new Button {
+            Text = text,
+            Dock = DockStyle.Fill,
+            FlatStyle = FlatStyle.Flat,
+            Margin = new Padding(S(3, uiScale), 0, S(3, uiScale), 0),
+            TextAlign = ContentAlignment.MiddleCenter
+        };
+    }
+
+    ThemedPicker MakeOwnerDrawCombo() {
+        return new ThemedPicker {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(S(2, uiScale), 0, S(6, uiScale), 0),
+            Padding = new Padding(S(8, uiScale), 0, S(22, uiScale), 0)
+        };
+    }
+
+    public void SetDarkTheme(bool isDark, bool save) {
+        theme = isDark ? EqTheme.CreateDark() : EqTheme.CreateLight();
+        if (save) EqEngine.SaveDarkThemePreference(isDark);
+        ApplyTheme();
+        RefreshAllUi();
+    }
+
+    void OnToggleTheme(object sender, EventArgs e) {
+        SetDarkTheme(!theme.IsDark, true);
+    }
+
+    void ApplyTheme() {
+        BackColor = theme.FormBg;
+        ForeColor = theme.TextPrimary;
+        topGrid.BackColor = theme.TopBg;
+        bandStrip.BackColor = theme.StripBg;
+        inspGrid.BackColor = theme.PanelBg;
+        hwGrid.BackColor = theme.TopBg;
+        statusPanel.BackColor = theme.StatusBg;
+        graph.Theme = theme;
+
+        lblPreset.ForeColor = theme.TextSecondary;
+        lblType.ForeColor = theme.TextSecondary;
+        lblF.ForeColor = theme.TextSecondary;
+        lblG.ForeColor = theme.TextSecondary;
+        lblQ.ForeColor = theme.TextSecondary;
+        lblHwTitle.ForeColor = theme.TextSecondary;
+        lblTweeterVal.ForeColor = theme.AccentText;
+        lblPreGainVal.ForeColor = theme.AccentText;
+        lblStatus.ForeColor = theme.TextSecondary;
+
+        chkBandEn.ForeColor = theme.TextPrimary;
+        chkAutoPre.ForeColor = theme.TextPrimary;
+        chkSoftClip.ForeColor = theme.TextPrimary;
+        chkShowRef.ForeColor = theme.RefCurve;
+
+        cbPreset.ApplyTheme(theme);
+        cbFilterType.ApplyTheme(theme);
+        foreach (NumericUpDown nud in new NumericUpDown[] { nudFreq, nudGain, nudQ }) {
+            nud.BackColor = theme.ControlBg;
+            nud.ForeColor = theme.TextPrimary;
+        }
+        foreach (TrackBar tb in new TrackBar[] { tbFreq, tbGain, tbQ }) tb.BackColor = theme.PanelBg;
+        foreach (TrackBar tb in new TrackBar[] { tbTweeter, tbPreGain }) tb.BackColor = theme.TopBg;
+
+        foreach (Button b in new Button[] { btnSavePreset, btnDelPreset, btnImportApo, btnExportApo, btnReset, btnTheme }) {
+            b.BackColor = theme.ButtonBg;
+            b.ForeColor = theme.TextPrimary;
+            b.FlatAppearance.BorderColor = theme.ControlBorder;
+            b.FlatAppearance.MouseOverBackColor = theme.ButtonHover;
+        }
+        btnTheme.Text = theme.IsDark ? "浅色模式" : "深色模式";
+        btnAb.ForeColor = Color.White;
+        btnAb.FlatAppearance.BorderColor = theme.AccentBorder;
+
+        RefreshBandButtons();
+        RefreshHwControls();
+        graph.Invalidate();
     }
 
     public void LoadExternalProfile(EqProfile p) {
@@ -1097,6 +1449,7 @@ public class AudioEqForm : Form {
         abBypassActive = false;
         profile = p.Clone();
         graph.Profile = profile;
+        RebuildPresetCombo();
         RefreshAllUi();
     }
 
@@ -1105,8 +1458,13 @@ public class AudioEqForm : Form {
         cbPreset.Items.Clear();
         for (uint i = 0; i <= 5; i++) cbPreset.Items.Add(EqEngine.GetPresetNameById(i));
         foreach (EqProfile cp in customPresets) cbPreset.Items.Add("[自定义] " + cp.Name);
-        if (profile.PresetId <= 5) cbPreset.SelectedIndex = (int)profile.PresetId;
-        else cbPreset.SelectedIndex = -1;
+        if (profile.PresetId <= 5) {
+            cbPreset.SelectedIndex = (int)profile.PresetId;
+        } else {
+            int match = customPresets.FindIndex(x => string.Equals(x.Name, profile.Name, StringComparison.OrdinalIgnoreCase));
+            cbPreset.SelectedIndex = (match >= 0) ? (6 + match) : -1;
+        }
+        cbPreset.Invalidate();
         suppressEvents = false;
     }
 
@@ -1130,20 +1488,20 @@ public class AudioEqForm : Form {
         for (int i = 0; i < 10; i++) {
             EqBand b = profile.Bands[i];
             string fStr = b.FreqHz >= 1000 ? string.Format(CultureInfo.InvariantCulture, "{0:0.#}k", b.FreqHz / 1000.0) : ((int)b.FreqHz).ToString();
-            string gStr = (b.Type == EqFilterType.HighPass) ? "HP" : (b.Type == EqFilterType.LowPass ? "LP" : string.Format(CultureInfo.InvariantCulture, "{0:+0.#;-0.#;0}", b.GainDb));
+            string gStr = (b.Type == EqFilterType.HighPass) ? "HP" : (b.Type == EqFilterType.LowPass ? "LP" : string.Format(CultureInfo.InvariantCulture, "{0:+0.#;-0.#;0}dB", b.GainDb));
             bandButtons[i].Text = string.Format("B{0} {1}\n{2}", i + 1, fStr, b.Enabled ? gStr : "OFF");
             if (i == selectedBand) {
-                bandButtons[i].BackColor = Color.FromArgb(14, 116, 144);
-                bandButtons[i].FlatAppearance.BorderColor = Color.FromArgb(56, 189, 248);
+                bandButtons[i].BackColor = theme.BandSelBg;
+                bandButtons[i].FlatAppearance.BorderColor = theme.BandSelBorder;
                 bandButtons[i].ForeColor = Color.White;
             } else if (b.Enabled) {
-                bandButtons[i].BackColor = Color.FromArgb(36, 45, 62);
-                bandButtons[i].FlatAppearance.BorderColor = Color.FromArgb(62, 76, 102);
-                bandButtons[i].ForeColor = Color.FromArgb(226, 232, 240);
+                bandButtons[i].BackColor = theme.BandOnBg;
+                bandButtons[i].FlatAppearance.BorderColor = theme.BandOnBorder;
+                bandButtons[i].ForeColor = theme.TextPrimary;
             } else {
-                bandButtons[i].BackColor = Color.FromArgb(24, 29, 39);
-                bandButtons[i].FlatAppearance.BorderColor = Color.FromArgb(44, 52, 68);
-                bandButtons[i].ForeColor = Color.FromArgb(110, 122, 142);
+                bandButtons[i].BackColor = theme.BandOffBg;
+                bandButtons[i].FlatAppearance.BorderColor = theme.BandOffBorder;
+                bandButtons[i].ForeColor = theme.TextMuted;
             }
         }
     }
@@ -1153,6 +1511,7 @@ public class AudioEqForm : Form {
         EqBand b = profile.Bands[selectedBand];
         chkBandEn.Checked = b.Enabled;
         cbFilterType.SelectedIndex = Math.Max(0, Math.Min(5, (int)b.Type));
+        cbFilterType.Invalidate();
         int fPos = (int)Math.Round(1000.0 * (Math.Log10(Math.Max(20.0, b.FreqHz)) - Math.Log10(20.0)) / (Math.Log10(20000.0) - Math.Log10(20.0)));
         tbFreq.Value = Math.Max(0, Math.Min(1000, fPos));
         nudFreq.Value = (decimal)Math.Max(20.0, Math.Min(20000.0, Math.Round(b.FreqHz)));
@@ -1179,8 +1538,9 @@ public class AudioEqForm : Form {
         tbPreGain.Value = Math.Max(-120, Math.Min(60, (int)Math.Round(effPre * 10.0)));
         lblPreGainVal.Text = string.Format(CultureInfo.InvariantCulture, "{0:+0.0;-0.0;0.0} dB", effPre);
         chkSoftClip.Checked = profile.SoftLimiter;
-        btnAb.Text = profile.Active ? "A/B 对比: 调音生效" : "A/B 对比: 原始直出";
-        btnAb.BackColor = profile.Active ? Color.FromArgb(14, 116, 144) : Color.FromArgb(127, 29, 29);
+        btnAb.Text = profile.Active ? "A/B: 调音生效" : "A/B: 原始直出";
+        btnAb.BackColor = profile.Active ? theme.AccentBg : theme.DangerBg;
+        btnAb.ForeColor = Color.White;
         suppressEvents = false;
     }
 
@@ -1190,6 +1550,7 @@ public class AudioEqForm : Form {
         profile.PresetId = 255;
         suppressEvents = true;
         cbPreset.SelectedIndex = -1;
+        cbPreset.Invalidate();
         suppressEvents = false;
         RefreshAllUi();
         PushToDriver(persist);
@@ -1201,13 +1562,13 @@ public class AudioEqForm : Form {
         lastPushTick = now;
         string err;
         if (EqEngine.TrySetToDriver(profile, persist, out err)) {
-            lblStatus.ForeColor = Color.FromArgb(74, 222, 128);
+            lblStatus.ForeColor = theme.OkText;
             lblStatus.Text = persist
                 ? "已实时应用并保存（重启自动生效） | 高音 -" + profile.TweeterTrimDb + " dB"
                 : "实时调节中...";
             if (ProfileApplied != null) ProfileApplied(profile.Clone());
         } else {
-            lblStatus.ForeColor = Color.FromArgb(248, 113, 113);
+            lblStatus.ForeColor = theme.WarnText;
             lblStatus.Text = err;
         }
     }
@@ -1239,6 +1600,7 @@ public class AudioEqForm : Form {
         RebuildPresetCombo();
         suppressEvents = true;
         cbPreset.SelectedIndex = 6 + (existing >= 0 ? existing : customPresets.Count - 1);
+        cbPreset.Invalidate();
         suppressEvents = false;
         PushToDriver(true);
     }
@@ -1264,6 +1626,7 @@ public class AudioEqForm : Form {
                 string txt = File.ReadAllText(ofd.FileName, Encoding.UTF8);
                 profile = EqEngine.ImportEqualizerApo(txt, Path.GetFileNameWithoutExtension(ofd.FileName));
                 abBypassActive = false;
+                RebuildPresetCombo();
                 RefreshAllUi();
                 PushToDriver(true);
             } catch (Exception ex) {
@@ -1277,7 +1640,7 @@ public class AudioEqForm : Form {
             if (sfd.ShowDialog(this) != DialogResult.OK) return;
             try {
                 File.WriteAllText(sfd.FileName, EqEngine.ExportEqualizerApo(profile), Encoding.UTF8);
-                lblStatus.ForeColor = Color.FromArgb(74, 222, 128);
+                lblStatus.ForeColor = theme.OkText;
                 lblStatus.Text = "已导出配置至 " + sfd.FileName;
             } catch (Exception ex) {
                 MessageBox.Show(this, "导出失败: " + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -1308,11 +1671,22 @@ public class AudioEqForm : Form {
     }
 
     string PromptName(string title, string prompt, string defVal) {
-        using (var dlg = new Form { Text = title, Width = S(340, dpiScale), Height = S(150, dpiScale), FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent, MaximizeBox = false, MinimizeBox = false, BackColor = BackColor, ForeColor = ForeColor, Font = Font }) {
-            var lbl = new Label { Text = prompt, Left = S(14, dpiScale), Top = S(14, dpiScale), AutoSize = true };
-            var tb = new TextBox { Text = defVal, Left = S(14, dpiScale), Top = S(40, dpiScale), Width = S(296, dpiScale), BackColor = Color.FromArgb(40, 48, 64), ForeColor = Color.White };
-            var ok = new Button { Text = "确定", DialogResult = DialogResult.OK, Left = S(150, dpiScale), Top = S(76, dpiScale), Width = S(74, dpiScale), Height = S(28, dpiScale), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(14, 116, 144), ForeColor = Color.White };
-            var cancel = new Button { Text = "取消", DialogResult = DialogResult.Cancel, Left = S(234, dpiScale), Top = S(76, dpiScale), Width = S(74, dpiScale), Height = S(28, dpiScale), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(46, 56, 74), ForeColor = Color.White };
+        using (var dlg = new Form {
+            AutoScaleMode = AutoScaleMode.None,
+            Text = title,
+            ClientSize = new Size(S(340, uiScale), S(130, uiScale)),
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            BackColor = theme.FormBg,
+            ForeColor = theme.TextPrimary,
+            Font = Font
+        }) {
+            var lbl = new Label { Text = prompt, Left = S(14, uiScale), Top = S(14, uiScale), AutoSize = true, ForeColor = theme.TextPrimary };
+            var tb = new TextBox { Text = defVal, Left = S(14, uiScale), Top = S(42, uiScale), Width = S(310, uiScale), BackColor = theme.ControlBg, ForeColor = theme.TextPrimary };
+            var ok = new Button { Text = "确定", DialogResult = DialogResult.OK, Left = S(164, uiScale), Top = S(84, uiScale), Width = S(76, uiScale), Height = S(30, uiScale), FlatStyle = FlatStyle.Flat, BackColor = theme.AccentBg, ForeColor = Color.White };
+            var cancel = new Button { Text = "取消", DialogResult = DialogResult.Cancel, Left = S(248, uiScale), Top = S(84, uiScale), Width = S(76, uiScale), Height = S(30, uiScale), FlatStyle = FlatStyle.Flat, BackColor = theme.ButtonBg, ForeColor = theme.TextPrimary };
             dlg.Controls.AddRange(new Control[] { lbl, tb, ok, cancel });
             dlg.AcceptButton = ok;
             dlg.CancelButton = cancel;
