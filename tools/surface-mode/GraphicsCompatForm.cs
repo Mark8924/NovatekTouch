@@ -497,8 +497,7 @@ public static class CompatManager {
                 }
             } catch {}
 
-            // Reload Adreno 740 display adapter so dxgkrnl refreshes its cached OpenGL ICD path immediately.
-            TryRestartAdrenoDisplayAdapter();
+            // Do not call pnputil /restart-device ACPI\QCOM0740\0 (blanks DSI panel until power cycle).
             return true;
         } catch (UnauthorizedAccessException) {
             error = "NEED_ADMIN";
@@ -1353,7 +1352,7 @@ public class GraphicsCompatForm : Form {
         if (!st.HasNativeFreedreno64) {
             lblOglStatus.Text = string.Format("当前: {0} ({1})，原生 Freedreno 未安装", modeDesc, dll64);
         } else {
-            lblOglStatus.Text = string.Format("当前: {0} ({1})，切换后即时重载生效", modeDesc, dll64);
+            lblOglStatus.Text = string.Format("当前: {0} ({1})，切换后重启平板生效", modeDesc, dll64);
         }
         StyleButton(btnOglZink, !nativeActive, false, !string.IsNullOrEmpty(st.AdapterKeyPath));
         StyleButton(btnOglNative, nativeActive, false, !string.IsNullOrEmpty(st.AdapterKeyPath) && st.HasNativeFreedreno64);
@@ -1364,8 +1363,8 @@ public class GraphicsCompatForm : Form {
         if (CompatManager.TrySetOpenGlEngine(useNative, out err)) {
             RefreshOpenGlCard();
             SetStatus(useNative
-                ? "已切换为「原生 Freedreno（实验性）」并重载显卡驱动，新开程序即时生效"
-                : "已恢复为「Zink 转译（默认）」并重载显卡驱动，新开程序即时生效", false);
+                ? "已切换为「原生 Freedreno（实验性）」，重启平板后生效"
+                : "已恢复为「Zink 转译（默认）」，重启平板后生效", false);
             return;
         }
         if (err == "NEED_ADMIN") {

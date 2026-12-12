@@ -55,7 +55,7 @@ public sealed partial class GraphicsCompatPage : Page
         Freedreno.IsEnabled = false;
         Drivers.IsHitTestVisible = false;
         Drivers.Opacity = 0.6;
-        DriverStatus.Text = "正在重载显示驱动";
+        DriverStatus.Text = "正在写入 OpenGL 驱动配置";
         try
         {
             string error = await Task.Run(() => CompatManager.TrySetOpenGlEngine(native, out string err) ? null : err);
@@ -69,7 +69,9 @@ public sealed partial class GraphicsCompatPage : Page
                 await process.WaitForExitAsync();
                 error = process.ExitCode == 0 ? null : $"切换失败（{process.ExitCode}）";
             }
-            DriverStatus.Text = error ?? "已更新引擎设置，请重新打开应用";
+            DriverStatus.Text = error ?? (native
+                ? "已切换为「原生 Freedreno (实验性)」，重启平板后生效"
+                : "已恢复为「Zink 转译 (默认)」，重启平板后生效");
         }
         catch (Exception ex) { DriverStatus.Text = "未完成切换 " + ex.Message; }
         finally

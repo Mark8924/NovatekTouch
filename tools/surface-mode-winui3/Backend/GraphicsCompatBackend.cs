@@ -324,30 +324,6 @@ public static class CompatManager {
         else key.SetValue("OpenGLDriverNameWoW", target32, RegistryValueKind.String);
     }
 
-    static bool TryRestartAdrenoDisplayAdapter() {
-        string[] candidates = new string[] {
-            @"ACPI\QCOM0740\0",
-            @"ACPI\SHENG0740\0"
-        };
-        for (int i = 0; i < candidates.Length; i++) {
-            try {
-                var psi = new ProcessStartInfo {
-                    FileName = "pnputil.exe",
-                    Arguments = "/restart-device \"" + candidates[i] + "\"",
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    WindowStyle = ProcessWindowStyle.Hidden
-                };
-                using (Process p = Process.Start(psi)) {
-                    if (p != null && p.WaitForExit(10000) && p.ExitCode == 0) {
-                        return true;
-                    }
-                }
-            } catch {}
-        }
-        return false;
-    }
-
     public static string GetModeLabel(CompatMode mode) {
         switch (mode) {
             case CompatMode.Auto: return "智能自动（DX9/DX8/DX7 自动适配）";
@@ -490,8 +466,9 @@ public static class CompatManager {
                 }
             } catch {}
 
-            // Reload Adreno 740 display adapter so dxgkrnl refreshes its cached OpenGL ICD path immediately.
-            TryRestartAdrenoDisplayAdapter();
+            // Do NOT call pnputil /restart-device ACPI\QCOM0740\0 here: restarting the Adreno 740
+            // DSI display adapter blanks the panel until a power-button cycle and tears down WinUI 3
+            // with DXGI_ERROR_DEVICE_REMOVED. Changes apply cleanly on the next reboot.
             return true;
         } catch (UnauthorizedAccessException) {
             error = "NEED_ADMIN";

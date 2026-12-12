@@ -12,7 +12,7 @@
       <Button x:Name="Zink" Content="Zink 转译 (默认)" Click="UseZink"/>
       <Button x:Name="Freedreno" Content="原生 Freedreno (实验性)" Click="UseNative"/>
      </StackPanel>
-     <TextBlock Text="切换时将重载显示驱动，屏幕可能短暂闪烁。请先保存工作。" Style="{StaticResource Note}"/>
+     <TextBlock Text="切换后会写入系统 OpenGL 驱动配置，重启平板后生效（不强制热重载显卡以避免黑屏）。" Style="{StaticResource Note}"/>
      <TextBlock x:Name="DriverStatus" TextWrapping="Wrap"/>
     </StackPanel>
    </Border>
