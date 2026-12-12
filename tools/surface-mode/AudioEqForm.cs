@@ -983,6 +983,7 @@ public class M3PillButton : Control {
     public bool FilledDanger;
     public bool TonalActive;
     public bool MutedStyle;
+    public int VectorIcon; // 0 = none, 1 = crisp sun (switch to light), 2 = crisp crescent moon (switch to dark)
     public bool PillShape = false;
     public float CustomRadius = 7f;
     readonly float uiScale;
@@ -1044,7 +1045,43 @@ public class M3PillButton : Control {
         }
 
         TextFormatFlags flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.WordBreak;
-        TextRenderer.DrawText(g, Text ?? "", Font, ClientRectangle, fg, flags);
+        if (VectorIcon == 1 || VectorIcon == 2) {
+            float ic = 11.5f * uiScale;
+            float gap = 5f * uiScale;
+            Size txtSz = TextRenderer.MeasureText(g, Text ?? "", Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+            float totalW = ic + gap + txtSz.Width;
+            float startX = (Width - totalW) * 0.5f;
+            float cy = Height * 0.5f;
+            float cx = startX + ic * 0.5f;
+            if (VectorIcon == 1) {
+                // Crisp vector Sun icon
+                float rCore = ic * 0.25f;
+                float rIn = ic * 0.37f;
+                float rOut = ic * 0.50f;
+                using (var sp = new Pen(fg, Math.Max(1.3f, 1.35f * uiScale))) {
+                    sp.StartCap = LineCap.Round;
+                    sp.EndCap = LineCap.Round;
+                    g.DrawEllipse(sp, cx - rCore, cy - rCore, rCore * 2f, rCore * 2f);
+                    for (int k = 0; k < 8; k++) {
+                        double a = k * Math.PI / 4.0;
+                        float ca = (float)Math.Cos(a), sa = (float)Math.Sin(a);
+                        g.DrawLine(sp, cx + ca * rIn, cy + sa * rIn, cx + ca * rOut, cy + sa * rOut);
+                    }
+                }
+            } else {
+                // Crisp vector Crescent Moon icon
+                float rM = ic * 0.44f;
+                using (var mb = new SolidBrush(fg))
+                using (var cut = new SolidBrush(fill)) {
+                    g.FillEllipse(mb, cx - rM, cy - rM, rM * 2f, rM * 2f);
+                    g.FillEllipse(cut, cx - rM * 0.38f, cy - rM * 1.12f, rM * 1.72f, rM * 1.72f);
+                }
+            }
+            Rectangle tr = new Rectangle((int)Math.Round(startX + ic + gap), 0, Math.Max(10, Width - (int)Math.Round(startX + ic + gap)), Height);
+            TextRenderer.DrawText(g, Text ?? "", Font, tr, fg, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        } else {
+            TextRenderer.DrawText(g, Text ?? "", Font, ClientRectangle, fg, flags);
+        }
     }
 }
 
@@ -1464,8 +1501,9 @@ public class EqGraphControl : Control {
             double peak = EqEngine.ComputePeakRawDb(Profile);
             double pre = EqEngine.ComputeEffectivePreGainDb(Profile);
             double ld108 = EqEngine.EvalLoudnessDeltaDb(Profile, 108.0, LiveVolumeDb);
+            string volTag = (LiveVolumeDb <= -60.0) ? "静音" : string.Format(CultureInfo.InvariantCulture, "音量 {0:0.0} dB", LiveVolumeDb);
             string leftHint = Profile.Active && Profile.LoudnessEnabled
-                ? string.Format(CultureInfo.InvariantCulture, "蓝线: 静态 EQ   ·   青线: 实时等响总曲线（音量 {0:0.0} dB，低频 {1:+0.0;-0.0;0.0} dB）", LiveVolumeDb, ld108)
+                ? string.Format(CultureInfo.InvariantCulture, "蓝线: 静态 EQ   ·   青线: 实时等响总曲线（{0}，低频 {1:+0.0;-0.0;0.0} dB）", volTag, ld108)
                 : "拖拽节点调频点/增益 · 滚轮调 Q · 双击开关";
             string hud = Profile.Active
                 ? string.Format(CultureInfo.InvariantCulture, "峰值 {0:+0.0;-0.0;0.0} dB · 前级 {1:+0.0;-0.0;0.0} dB · 高音 -{2} dB", peak, pre, Profile.TweeterTrimDb)
@@ -1812,7 +1850,7 @@ public class AudioEqForm : Form {
         topGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(84, uiScale)));
         topGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(84, uiScale)));
         topGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(80, uiScale)));
-        topGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(62, uiScale)));
+        topGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(78, uiScale)));
         topGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(132, uiScale)));
 
         lblPreset = new Label { Text = "音效预设", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(2, 0, S(8, uiScale), 0) };
@@ -1850,10 +1888,10 @@ public class AudioEqForm : Form {
         hwGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(168, uiScale)));
         hwGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 54f));
 
-        lblHwTitle = new Label { Text = "6 扬声器硬件高音衰减 (TLH/BLH)", AutoSize = true, Anchor = AnchorStyles.Left };
+        lblHwTitle = new Label { Text = "高音单元衰减 (TLH/BLH)", AutoSize = true, Anchor = AnchorStyles.Left };
         tbTweeter = new TouchSlider(uiScale, theme) { Dock = DockStyle.Fill, Minimum = 0, Maximum = 18, DefaultValue = 6, Margin = new Padding(S(4, uiScale), S(2, uiScale), S(6, uiScale), S(2, uiScale)) };
         lblTweeterVal = new Label { AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(S(4, uiScale), 0, S(8, uiScale), 0) };
-        swSoftClip = new M3Switch(uiScale, theme) { Text = "透明软限幅（防大动态破音）", Dock = DockStyle.Fill };
+        swSoftClip = new M3Switch(uiScale, theme) { Text = "防破音软限幅", Dock = DockStyle.Fill };
 
         swAutoPre = new M3Switch(uiScale, theme) { Text = "自动防削波前级", Dock = DockStyle.Fill };
         tbPreGain = new TouchSlider(uiScale, theme) { Dock = DockStyle.Fill, Minimum = -120, Maximum = 60, DefaultValue = 0, CenterOrigin = true, Margin = new Padding(S(4, uiScale), S(2, uiScale), S(6, uiScale), S(2, uiScale)) };
@@ -1934,16 +1972,16 @@ public class AudioEqForm : Form {
         enhanceGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32f));
 
         lblEnhTitle = new Label {
-            Text = "动态等响与心理声学增强（随系统音量实时自适应补偿 · 内核 DSP）",
+            Text = "动态等响与声学增强（随音量自适应 · 内核 DSP）",
             AutoSize = true, Anchor = AnchorStyles.Left,
             Font = new Font("Microsoft YaHei UI", 11.4f * uiScale, FontStyle.Bold, GraphicsUnit.Pixel)
         };
         enhanceGrid.Controls.Add(lblEnhTitle, 0, 0);
         enhanceGrid.SetColumnSpan(lblEnhTitle, 3);
 
-        swLoudness = new M3Switch(uiScale, theme) { Text = "动态等响补偿 (ISO-226)", Dock = DockStyle.Fill };
-        swVbass = new M3Switch(uiScale, theme) { Text = "虚拟低音谐波 (Virtual Bass)", Dock = DockStyle.Fill };
-        swWide = new M3Switch(uiScale, theme) { Text = "横向声场拓宽 (Soundstage)", Dock = DockStyle.Fill };
+        swLoudness = new M3Switch(uiScale, theme) { Text = "动态等响补偿", Dock = DockStyle.Fill };
+        swVbass = new M3Switch(uiScale, theme) { Text = "虚拟低音增强", Dock = DockStyle.Fill };
+        swWide = new M3Switch(uiScale, theme) { Text = "横向声场拓宽", Dock = DockStyle.Fill };
 
         tbLoudness = new TouchSlider(uiScale, theme) { Dock = DockStyle.Fill, Minimum = 1, Maximum = 10, DefaultValue = 7 };
         tbVbass = new TouchSlider(uiScale, theme) { Dock = DockStyle.Fill, Minimum = 1, Maximum = 10, DefaultValue = 5 };
@@ -2194,6 +2232,8 @@ public class AudioEqForm : Form {
             b.Invalidate();
         }
         btnTheme.Text = theme.IsDark ? "浅色" : "深色";
+        btnTheme.VectorIcon = theme.IsDark ? 1 : 2;
+        btnTheme.Invalidate();
 
         RefreshBandButtons();
         RefreshEnhanceControls();

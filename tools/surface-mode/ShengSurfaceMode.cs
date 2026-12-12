@@ -1180,9 +1180,9 @@ class ShengSurfaceMode : NativeWindow {
 
         menuPerfMode = new ToolStripMenuItem("性能与温控: 检测中...");
         string[] perfLabels = new string[] {
-            "满血性能（X3 全速 3.19 GHz）",
-            "冷静均衡（X3 封顶 2.73 GHz · 推荐降温）",
-            "静音省电（X3 封顶 2.34 GHz · 长续航）"
+            "满血性能 (3.19 GHz)",
+            "冷静均衡 (2.73 GHz · 降温)",
+            "静音省电 (2.34 GHz)"
         };
         for (int i = 0; i < PerfCapPresets.Length; i++) {
             uint cap = PerfCapPresets[i];
@@ -1192,7 +1192,7 @@ class ShengSurfaceMode : NativeWindow {
         }
 
         var touchTitle = new ToolStripMenuItem("触控屏") { Enabled = false };
-        itemTouchHighResp = new ToolStripMenuItem("触控高响应（防休眠常驻，减少首触延迟）", null, (s, e) => ToggleTouchHighResp());
+        itemTouchHighResp = new ToolStripMenuItem("触控高响应（防休眠常驻）", null, (s, e) => ToggleTouchHighResp());
 
         var extTitle = new ToolStripMenuItem("外接显示器 · 副屏模式（仅第二屏幕时生效）") { Enabled = false };
         itemOff = new ToolStripMenuItem("关闭触控与手写笔", null, (s, e) => SelectMode(0));
@@ -1213,10 +1213,10 @@ class ShengSurfaceMode : NativeWindow {
             menuPenArea.DropDownItems.Add(it);
         }
         var penTitle = new ToolStripMenuItem("手写笔（Xiaomi Focus Pen）") { Enabled = false };
-        var itemPairPen = new ToolStripMenuItem("配对 / 连接小米焦点触控笔...", null, (s, e) => LaunchFocusPenPairing());
+        var itemPairPen = new ToolStripMenuItem("配对 / 连接焦点触控笔", null, (s, e) => LaunchFocusPenPairing());
         menuPenMiddle = BuildPenButtonSubmenu("中键（上侧键）", midItems, a => SelectPenButton(RegPenMiddle, a));
         menuPenLower = BuildPenButtonSubmenu("下键（近笔尖）", lowItems, a => SelectPenButton(RegPenLower, a));
-        var itemPenSettings = new ToolStripMenuItem("打开 Windows 笔设置...", null, (s, e) => {
+        var itemPenSettings = new ToolStripMenuItem("打开 Windows 笔设置", null, (s, e) => {
             try { System.Diagnostics.Process.Start("ms-settings:pen"); } catch {}
         });
         var kbdTitle = new ToolStripMenuItem("磁吸键盘") { Enabled = false };
@@ -1247,10 +1247,10 @@ class ShengSurfaceMode : NativeWindow {
             audioPresetItems[pid] = it;
             menuAudioPreset.DropDownItems.Add(it);
         }
-        itemAudioEq = new ToolStripMenuItem("打开音响等响与参量调音台 (10 段 EQ)...", null, (s, e) => OpenAudioEqWindow());
+        itemAudioEq = new ToolStripMenuItem("打开调音台 (10 段 EQ)", null, (s, e) => OpenAudioEqWindow());
 
         var gfxTitle = new ToolStripMenuItem("图形与游戏加速") { Enabled = false };
-        itemGraphicsCompat = new ToolStripMenuItem("打开图形与单游戏加速中心 (OpenGL / DX9 / DX8 / DX7)...", null, (s, e) => OpenGraphicsCompatWindow());
+        itemGraphicsCompat = new ToolStripMenuItem("打开图形与游戏加速中心", null, (s, e) => OpenGraphicsCompatWindow());
 
         var itemExit = new ToolStripMenuItem("退出", null, (s, e) => Application.Exit());
 
