@@ -890,7 +890,7 @@ class ShengSurfaceMode : NativeWindow {
     readonly ToolStripMenuItem[] postureItems = new ToolStripMenuItem[3];
     readonly ToolStripMenuItem itemTouchHighResp;
     readonly ToolStripMenuItem menuAudioPreset;
-    readonly ToolStripMenuItem[] audioPresetItems = new ToolStripMenuItem[6];
+    readonly ToolStripMenuItem[] audioPresetItems = new ToolStripMenuItem[7];
     readonly ToolStripMenuItem itemAudioEq;
     ShengAudioEq.AudioEqForm eqForm;
     readonly ToolStripMenuItem itemGraphicsCompat;
@@ -1157,13 +1157,14 @@ class ShengSurfaceMode : NativeWindow {
 
         var audioTitle = new ToolStripMenuItem("外放音效（6 扬声器）") { Enabled = false };
         menuAudioPreset = new ToolStripMenuItem("音效预设: 检测中...");
-        for (uint i = 0; i <= 5; i++) {
-            uint pid = i;
+        uint[] presetOrder = new uint[] { 6, 0, 1, 2, 3, 4, 5 };
+        for (int idx = 0; idx < presetOrder.Length; idx++) {
+            uint pid = presetOrder[idx];
             var it = new ToolStripMenuItem(ShengAudioEq.EqEngine.GetPresetNameById(pid), null, (s, e) => SelectAudioPreset(pid));
-            audioPresetItems[i] = it;
+            audioPresetItems[pid] = it;
             menuAudioPreset.DropDownItems.Add(it);
         }
-        itemAudioEq = new ToolStripMenuItem("打开专业参量调音台 (10 段 EQ)...", null, (s, e) => OpenAudioEqWindow());
+        itemAudioEq = new ToolStripMenuItem("打开音响等响与参量调音台 (10 段 EQ)...", null, (s, e) => OpenAudioEqWindow());
 
         var gfxTitle = new ToolStripMenuItem("图形与游戏加速") { Enabled = false };
         itemGraphicsCompat = new ToolStripMenuItem("打开图形与单游戏加速中心 (OpenGL / DX9 / DX8 / DX7)...", null, (s, e) => OpenGraphicsCompatWindow());
@@ -1714,10 +1715,16 @@ class ShengSurfaceMode : NativeWindow {
                 Console.Error.WriteLine(eerr ?? "QcomAudio EQ IOCTL unavailable");
                 return 1;
             }
+            double liveVol;
+            bool hasVol = ShengAudioEq.EqEngine.TryGetLiveVolumeDb(out liveVol);
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "EQ_OK active={0} preset={1} tweeterTrim=-{2}dB softClip={3} preGain={4:+0.00;-0.00;0.00}dB",
+                "EQ_OK active={0} preset={1} tweeterTrim=-{2}dB softClip={3} preGain={4:+0.00;-0.00;0.00}dB loudness={5}:{6} vbass={7}:{8} wide={9}:{10} volDb={11}",
                 ep.Active ? 1 : 0, ep.PresetId, ep.TweeterTrimDb, ep.SoftLimiter ? 1 : 0,
-                ShengAudioEq.EqEngine.ComputeEffectivePreGainDb(ep)));
+                ShengAudioEq.EqEngine.ComputeEffectivePreGainDb(ep),
+                ep.LoudnessEnabled ? 1 : 0, ep.LoudnessLevel,
+                ep.VbassEnabled ? 1 : 0, ep.VbassLevel,
+                ep.WideEnabled ? 1 : 0, ep.WideLevel,
+                hasVol ? liveVol.ToString("0.0", CultureInfo.InvariantCulture) : "n/a"));
             return 0;
         }
         if (args.Length >= 1 && args[0].Equals("--eq", StringComparison.OrdinalIgnoreCase)) {
