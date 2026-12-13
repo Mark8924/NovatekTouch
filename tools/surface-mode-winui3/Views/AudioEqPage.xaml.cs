@@ -97,7 +97,7 @@ public sealed partial class AudioEqPage : Page
             var stack = new StackPanel { Spacing = 4 };
             values[i] = new TextBlock { HorizontalAlignment = HorizontalAlignment.Center, FontSize = 12 };
             var slider = sliders[i] = new Slider { Orientation = Orientation.Vertical,
-                Minimum = -15, Maximum = 15, StepFrequency = 0.1, Height = 144, MinWidth = 40,
+                Minimum = -15, Maximum = 15, StepFrequency = 0.1, Height = 144, MinWidth = 32,
                 HorizontalAlignment = HorizontalAlignment.Center };
             AutomationProperties.SetName(slider, $"{Centers[i]} Hz 增益");
             slider.ValueChanged += (_, e) => SetBand(index, e.NewValue);

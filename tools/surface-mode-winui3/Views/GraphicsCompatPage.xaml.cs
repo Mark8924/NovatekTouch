@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.Win32;
 using ShengGraphicsCompat;
 using Windows.Storage.Pickers;
 
@@ -18,13 +19,79 @@ public sealed partial class GraphicsCompatPage : Page
     readonly App app = App.Instance;
     bool driverBusy;
     bool accelBusy;
+    bool windowedOptUpdating;
 
     public GraphicsCompatPage()
     {
         InitializeComponent();
+        WindowedGameOpt.Toggled += ToggleWindowedGameOpt;
         app.DeviceChanged += UpdateDriver;
         UpdateDriver();
+        UpdateWindowedGameOpt();
         DrawGames();
+    }
+
+    static bool ReadWindowedGameOpt()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences");
+            string val = key?.GetValue("DirectXUserGlobalSettings") as string ?? "";
+            foreach (string part in val.Split(';', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (part.Trim().Equals("SwapEffectUpgradeEnable=1", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    static void WriteWindowedGameOpt(bool enable)
+    {
+        using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences");
+        string existing = key?.GetValue("DirectXUserGlobalSettings") as string ?? "";
+        var parts = new List<string>();
+        bool replaced = false;
+        foreach (string raw in existing.Split(';', StringSplitOptions.RemoveEmptyEntries))
+        {
+            string trimmed = raw.Trim();
+            if (trimmed.StartsWith("SwapEffectUpgradeEnable=", StringComparison.OrdinalIgnoreCase))
+            {
+                parts.Add("SwapEffectUpgradeEnable=" + (enable ? "1" : "0"));
+                replaced = true;
+            }
+            else if (trimmed.Length > 0)
+            {
+                parts.Add(trimmed);
+            }
+        }
+        if (!replaced) parts.Add("SwapEffectUpgradeEnable=" + (enable ? "1" : "0"));
+        key?.SetValue("DirectXUserGlobalSettings", string.Join(";", parts) + ";", RegistryValueKind.String);
+    }
+
+    void UpdateWindowedGameOpt()
+    {
+        windowedOptUpdating = true;
+        WindowedGameOpt.IsOn = ReadWindowedGameOpt();
+        windowedOptUpdating = false;
+    }
+
+    void ToggleWindowedGameOpt(object sender, RoutedEventArgs e)
+    {
+        if (windowedOptUpdating) return;
+        try
+        {
+            WriteWindowedGameOpt(WindowedGameOpt.IsOn);
+            WindowedOptNote.Text = WindowedGameOpt.IsOn
+                ? "已开启：旧版 Direct3D 10/11 游戏的传统拷贝交换链将自动升级为 Flip-Model 零拷贝呈现，重启游戏后生效。"
+                : "已关闭：恢复系统默认交换链策略，重启游戏后生效。";
+        }
+        catch (Exception ex)
+        {
+            WindowedOptNote.Text = "设置失败 " + ex.Message;
+            UpdateWindowedGameOpt();
+        }
     }
 
     void UpdateDriver()
