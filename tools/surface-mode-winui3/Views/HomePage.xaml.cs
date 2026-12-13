@@ -68,7 +68,7 @@ public sealed partial class HomePage : Page
         light.Select(Array.IndexOf(HardwareBackend.BacklightPresets, d.Backlight));
         posture.Select(d.Posture);
         Engine.Text = string.IsNullOrEmpty(d.Graphics.CurrentOgl64) ? "未检测到 Adreno 驱动" :
-            (d.Graphics.IsNativeFreedrenoActive ? "原生 Freedreno    " : "Zink 转译    ") + d.Graphics.CurrentOgl64;
+            (d.Graphics.IsNativeFreedrenoActive ? "原生 Freedreno    " : "Zink 转译    ") + d.Graphics.EffectiveOgl64;
         updating = false;
     }
 

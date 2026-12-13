@@ -942,8 +942,10 @@ internal sealed class HardwareBackend {
             var list = ShengGraphicsCompat.CompatManager.LoadEntries();
             int en = 0;
             for (int i = 0; i < list.Count; i++) if (list[i].Enabled) en++;
-            Console.WriteLine("GFX_OK ogl64={0} ogl32={1} nativeAvail={2} dxvkPack={3} ddrawPack={4} games={5} enabled={6}",
-                ogl.CurrentOgl64, ogl.CurrentOgl32, ogl.HasNativeFreedreno64 ? 1 : 0,
+            Console.WriteLine("GFX_OK ogl64={0} ogl32={1} dispatcher={2} engine={3} nativeAvail={4} dxvkPack={5} ddrawPack={6} games={7} enabled={8}",
+                ogl.EffectiveOgl64, ogl.EffectiveOgl32, ogl.UsesDispatcher ? 1 : 0,
+                ogl.IsNativeFreedrenoActive ? "freedreno" : "zink",
+                ogl.HasNativeFreedreno64 ? 1 : 0,
                 ShengGraphicsCompat.CompatManager.HasDxvkPack() ? 1 : 0,
                 ShengGraphicsCompat.CompatManager.HasCncDdrawPack() ? 1 : 0,
                 list.Count, en);

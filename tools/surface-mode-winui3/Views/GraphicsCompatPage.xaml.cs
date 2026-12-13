@@ -31,8 +31,23 @@ public sealed partial class GraphicsCompatPage : Page
     {
         var state = app.Device?.Graphics ?? CompatManager.ReadOpenGlState();
         bool found = !string.IsNullOrEmpty(state.AdapterKeyPath);
-        Engine.Text = found ? $"{state.AdapterDesc}    {(state.IsNativeFreedrenoActive ? "原生 Freedreno" : "Zink 转译")}\n" +
-            $"64 位    {state.CurrentOgl64}\n32 位    {state.CurrentOgl32}" : "未检测到 Adreno 740 驱动";
+        string activeName = state.IsNativeFreedrenoActive ? "原生 Freedreno" : "Zink 转译";
+        if (found && state.UsesDispatcher)
+        {
+            Engine.Text = $"{state.AdapterDesc}    {activeName}（免重启即时生效）\n" +
+                $"64 位    {state.EffectiveOgl64}\n32 位    {state.EffectiveOgl32}";
+            DriverNote.Text = "支持免重启即时切换：点击切换后，重新启动 OpenGL 游戏即可使用新引擎，无需重启平板。";
+        }
+        else if (found)
+        {
+            Engine.Text = $"{state.AdapterDesc}    {activeName}\n" +
+                $"64 位    {state.CurrentOgl64}\n32 位    {state.CurrentOgl32}";
+            DriverNote.Text = "当前为旧版驱动注册模式，切换后重启平板生效；升级 Adreno 740 v2.18.11+ 后支持免重启即时切换。";
+        }
+        else
+        {
+            Engine.Text = "未检测到 Adreno 740 驱动";
+        }
         bool nativeActive = found && state.IsNativeFreedrenoActive;
         Zink.IsEnabled = found && !driverBusy;
         Freedreno.IsEnabled = found && state.HasNativeFreedreno64 && !driverBusy;
@@ -55,7 +70,7 @@ public sealed partial class GraphicsCompatPage : Page
         Freedreno.IsEnabled = false;
         Drivers.IsHitTestVisible = false;
         Drivers.Opacity = 0.6;
-        DriverStatus.Text = "正在写入 OpenGL 驱动配置";
+        DriverStatus.Text = "正在切换 OpenGL 引擎";
         try
         {
             string error = await Task.Run(() => CompatManager.TrySetOpenGlEngine(native, out string err) ? null : err);
@@ -69,9 +84,23 @@ public sealed partial class GraphicsCompatPage : Page
                 await process.WaitForExitAsync();
                 error = process.ExitCode == 0 ? null : $"切换失败（{process.ExitCode}）";
             }
-            DriverStatus.Text = error ?? (native
-                ? "已切换为「原生 Freedreno (实验性)」，重启平板后生效"
-                : "已恢复为「Zink 转译 (默认)」，重启平板后生效");
+            var after = CompatManager.ReadOpenGlState();
+            if (error != null)
+            {
+                DriverStatus.Text = error;
+            }
+            else if (after.UsesDispatcher)
+            {
+                DriverStatus.Text = native
+                    ? "已立即切换为「原生 Freedreno」，重新启动游戏即可生效（无需重启平板）"
+                    : "已立即切换为「Zink 转译 (默认)」，重新启动游戏即可生效（无需重启平板）";
+            }
+            else
+            {
+                DriverStatus.Text = native
+                    ? "已切换为「原生 Freedreno (实验性)」，重启平板后生效"
+                    : "已恢复为「Zink 转译 (默认)」，重启平板后生效";
+            }
         }
         catch (Exception ex) { DriverStatus.Text = "未完成切换 " + ex.Message; }
         finally
