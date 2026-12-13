@@ -15,16 +15,18 @@ internal sealed class Pills
     readonly FontIcon[] checks;
     int selected = -1;
 
-    internal Pills(Grid row, string[] names, Action<int> choose, int columns = 0)
+    internal Pills(Grid row, string[] names, Action<int> choose, int columns = 0, bool spanFirst = false)
     {
         if (columns == 0) columns = names.Length;
         row.ColumnSpacing = row.RowSpacing = 6;
         buttons = new ToggleButton[names.Length];
         checks = new FontIcon[names.Length];
         for (int i = 0; i < columns; i++) row.ColumnDefinitions.Add(new ColumnDefinition());
+        int slot = 0;
         for (int i = 0; i < names.Length; i++)
         {
-            if (i % columns == 0) row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            int span = (spanFirst && i == 0 && columns > 1) ? columns : 1;
+            if (slot % columns == 0) row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             int index = i;
             var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
             checks[i] = new FontIcon { Glyph = "\uE73E", FontSize = 12, Visibility = Visibility.Collapsed };
@@ -36,9 +38,11 @@ internal sealed class Pills
             };
             AutomationProperties.SetName(button, names[i]);
             button.Click += (_, _) => { Select(selected); choose(index); };
-            Grid.SetColumn(button, i % columns);
-            Grid.SetRow(button, i / columns);
+            Grid.SetColumn(button, slot % columns);
+            Grid.SetRow(button, slot / columns);
+            if (span > 1) Grid.SetColumnSpan(button, span);
             row.Children.Add(button);
+            slot += span;
         }
     }
 
@@ -64,7 +68,8 @@ internal sealed class QuickSettings : IDisposable
     {
         var app = App.Instance;
         modes = new(display, HardwareBackend.Resolutions.Select(d => $"{d.Width}×{d.Height}").ToArray(),
-            i => app.Change(_ => HardwareBackend.SetDisplay(resolution: i)), compact ? 2 : 4);
+            i => app.Change(_ => HardwareBackend.SetDisplay(resolution: i)),
+            compact ? 2 : HardwareBackend.Resolutions.Length, spanFirst: compact);
         rates = new(refresh, HardwareBackend.Rates.Select(x => x + " Hz").ToArray(),
             i => app.Change(_ => HardwareBackend.SetDisplay(rate: i)));
         scaling = new(scale, Scalings, i => app.Change(_ => HardwareBackend.SetPanelStretchFill(i == 1)));

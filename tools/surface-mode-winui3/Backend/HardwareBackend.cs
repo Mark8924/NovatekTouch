@@ -1242,7 +1242,7 @@ internal sealed class HardwareBackend {
     }
 
     internal static readonly (int Width, int Height)[] Resolutions = {
-        (3048, 2032), (2560, 1706), (1920, 1280), (1920, 1080)
+        (3048, 2032), (2560, 1706), (1920, 1280), (1524, 1016), (1920, 1080)
     };
     internal static readonly int[] Rates = { 60, 120, 144 };
     static readonly uint[] TopologyIds = { 1, 2, 4, 8 }; // internal, clone, extend, external
