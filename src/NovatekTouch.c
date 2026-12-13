@@ -596,30 +596,6 @@ static BOOLEAN nvt_prepare_spi(NVT_DEV_EXT *ext) {
     return nvt_reinit_spi_hw(ext);
 }
 
-static NTSTATUS nvt_load_firmware(NVT_DEV_EXT *ext) {
-    static const WCHAR path[] = L"\\SystemRoot\\System32\\drivers\\novatek_nt36532_n81a_fw_csot.bin";
-    uint8_t *image;
-    size_t size;
-    NTSTATUS status = ws_read_file_alloc(path, NVT_FIRMWARE_TAG, &image, &size);
-    if (!NT_SUCCESS(status))
-        return status;
-
-    struct nvt_fw firmware;
-    int result = nvt_fw_parse(&firmware, image, size);
-    if (!result)
-        result = nvt_identify(&ext->chip);
-    if (!result) {
-        ext->chip.reset_retries = 60;
-        result = nvt_download_firmware(&ext->chip, &firmware);
-    }
-    ExFreePoolWithTag(image, NVT_FIRMWARE_TAG);
-    if (result)
-        return STATUS_UNSUCCESSFUL;
-
-    result = nvt_start_scanning(&ext->chip, &ext->fw_info);
-    return result == 0 || result == NVT_ERR_FW ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
-}
-
 static void nvt_append_i32(char *dst, size_t *pos, size_t cap, int v) {
     char tmp[16];
     size_t n = 0;
@@ -642,6 +618,138 @@ static void nvt_append_hex32(char *dst, size_t *pos, size_t cap, uint32_t v) {
     for (int sh = 28; sh >= 0; sh -= 4) {
         if (*pos + 1 < cap) dst[(*pos)++] = hx[(v >> sh) & 0xFU];
     }
+}
+
+static void nvt_append_hex8(char *dst, size_t *pos, size_t cap, uint8_t v) {
+    static const char hx[] = "0123456789ABCDEF";
+    if (*pos + 1 < cap) dst[(*pos)++] = hx[(v >> 4) & 0xFU];
+    if (*pos + 1 < cap) dst[(*pos)++] = hx[v & 0xFU];
+}
+
+static void nvt_log_load_fw_fail(NVT_DEV_EXT *ext, const char *step, int rc, NTSTATUS status) {
+    char buf[768];
+    size_t pos = 0;
+    const struct nvt_chip *c = &ext->chip;
+    const struct geni_spi *s = &ext->spi;
+
+    nvt_append_str(buf, &pos, sizeof(buf), "NvtLoadFw FAIL step=");
+    nvt_append_str(buf, &pos, sizeof(buf), step);
+    nvt_append_str(buf, &pos, sizeof(buf), " rc=");
+    nvt_append_i32(buf, &pos, sizeof(buf), rc);
+    nvt_append_str(buf, &pos, sizeof(buf), " st=");
+    nvt_append_hex32(buf, &pos, sizeof(buf), (uint32_t)status);
+
+    nvt_append_str(buf, &pos, sizeof(buf), " id=");
+    for (unsigned i = 0; i < 6; ++i) nvt_append_hex8(buf, &pos, sizeof(buf), c->id[i]);
+    nvt_append_str(buf, &pos, sizeof(buf), " casc=");
+    nvt_append_i32(buf, &pos, sizeof(buf), c->cascade);
+
+    nvt_append_str(buf, &pos, sizeof(buf), " dl=");
+    nvt_append_i32(buf, &pos, sizeof(buf), (int)c->dl_attempt);
+    nvt_append_str(buf, &pos, sizeof(buf), "/");
+    nvt_append_i32(buf, &pos, sizeof(buf), (int)c->dl_stage);
+    nvt_append_str(buf, &pos, sizeof(buf), "/");
+    nvt_append_i32(buf, &pos, sizeof(buf), c->dl_rc);
+    nvt_append_str(buf, &pos, sizeof(buf), "/p");
+    nvt_append_i32(buf, &pos, sizeof(buf), (int)c->dl_polls);
+    nvt_append_str(buf, &pos, sizeof(buf), "/w");
+    nvt_append_hex8(buf, &pos, sizeof(buf), c->dl_wait_value);
+
+    nvt_append_str(buf, &pos, sizeof(buf), " rst=");
+    for (unsigned i = 0; i < 5; ++i) nvt_append_hex8(buf, &pos, sizeof(buf), c->dl_reset_state[i]);
+
+    if (c->crc_valid) {
+        nvt_append_str(buf, &pos, sizeof(buf), " crc=");
+        nvt_append_hex8(buf, &pos, sizeof(buf), c->crc_flags);
+        nvt_append_str(buf, &pos, sizeof(buf), ":");
+        nvt_append_hex32(buf, &pos, sizeof(buf), c->crc_bin[0]);
+        nvt_append_str(buf, &pos, sizeof(buf), "/");
+        nvt_append_hex32(buf, &pos, sizeof(buf), c->crc_result[0]);
+        nvt_append_str(buf, &pos, sizeof(buf), ",");
+        nvt_append_hex32(buf, &pos, sizeof(buf), c->crc_bin[1]);
+        nvt_append_str(buf, &pos, sizeof(buf), "/");
+        nvt_append_hex32(buf, &pos, sizeof(buf), c->crc_result[1]);
+    }
+    if (c->sram_valid) {
+        nvt_append_str(buf, &pos, sizeof(buf), " sram=");
+        nvt_append_i32(buf, &pos, sizeof(buf), c->sram_ok[0]);
+        nvt_append_i32(buf, &pos, sizeof(buf), c->sram_ok[1]);
+        nvt_append_i32(buf, &pos, sizeof(buf), c->sram_ok[2]);
+        nvt_append_str(buf, &pos, sizeof(buf), " bad=");
+        nvt_append_i32(buf, &pos, sizeof(buf), (int)c->sram_bad[0]);
+        nvt_append_str(buf, &pos, sizeof(buf), ",");
+        nvt_append_i32(buf, &pos, sizeof(buf), (int)c->sram_bad[1]);
+        nvt_append_str(buf, &pos, sizeof(buf), " first=");
+        nvt_append_i32(buf, &pos, sizeof(buf), (int)c->sram_first_bad[0]);
+        nvt_append_str(buf, &pos, sizeof(buf), ",");
+        nvt_append_i32(buf, &pos, sizeof(buf), (int)c->sram_first_bad[1]);
+    }
+
+    nvt_append_str(buf, &pos, sizeof(buf), " spi=d");
+    nvt_append_i32(buf, &pos, sizeof(buf), s->use_dma);
+    nvt_append_str(buf, &pos, sizeof(buf), "/hz=");
+    nvt_append_i32(buf, &pos, sizeof(buf), (int)s->cur_speed_hz);
+    nvt_append_str(buf, &pos, sizeof(buf), "/ifd=");
+    nvt_append_hex32(buf, &pos, sizeof(buf), s->info.if_disable);
+    if (s->snap_valid) {
+        nvt_append_str(buf, &pos, sizeof(buf), " snap=tx:");
+        nvt_append_hex32(buf, &pos, sizeof(buf), s->snap_dma_tx);
+        nvt_append_str(buf, &pos, sizeof(buf), ",rx:");
+        nvt_append_hex32(buf, &pos, sizeof(buf), s->snap_dma_rx);
+        nvt_append_str(buf, &pos, sizeof(buf), ",irq:");
+        nvt_append_hex32(buf, &pos, sizeof(buf), s->snap_irq);
+        nvt_append_str(buf, &pos, sizeof(buf), ",st:");
+        nvt_append_hex32(buf, &pos, sizeof(buf), s->snap_status);
+    }
+    if (ext->gcc_va) {
+        nvt_append_str(buf, &pos, sizeof(buf), " dfsr=");
+        nvt_append_hex32(buf, &pos, sizeof(buf), mmio_read32(ext->gcc_va, TB_S4_RCG + TB_RCG_DFSR_CMD));
+        nvt_append_str(buf, &pos, sizeof(buf), "/");
+        nvt_append_hex32(buf, &pos, sizeof(buf), mmio_read32(ext->gcc_va, TB_S4_RCG + TB_RCG_CFG));
+    }
+    nvt_append_str(buf, &pos, sizeof(buf), " pen=");
+    nvt_append_i32(buf, &pos, sizeof(buf), (int)c->pen_stage);
+    nvt_append_str(buf, &pos, sizeof(buf), "/");
+    nvt_append_i32(buf, &pos, sizeof(buf), c->pen_rc);
+    nvt_append_str(buf, &pos, sizeof(buf), "\r\n");
+    buf[pos] = 0;
+    ws_log_write(L"\\??\\C:\\Users\\Public\\winsheng_touch.log", buf);
+}
+
+static NTSTATUS nvt_load_firmware(NVT_DEV_EXT *ext) {
+    static const WCHAR path[] = L"\\SystemRoot\\System32\\drivers\\novatek_nt36532_n81a_fw_csot.bin";
+    uint8_t *image;
+    size_t size;
+    NTSTATUS status = ws_read_file_alloc(path, NVT_FIRMWARE_TAG, &image, &size);
+    if (!NT_SUCCESS(status)) {
+        nvt_log_load_fw_fail(ext, "read", 0, status);
+        return status;
+    }
+
+    struct nvt_fw firmware;
+    int result = nvt_fw_parse(&firmware, image, size);
+    const char *fail_step = "parse";
+    if (!result) {
+        fail_step = "identify";
+        result = nvt_identify(&ext->chip);
+    }
+    if (!result) {
+        fail_step = "download";
+        ext->chip.reset_retries = 60;
+        result = nvt_download_firmware(&ext->chip, &firmware);
+    }
+    ExFreePoolWithTag(image, NVT_FIRMWARE_TAG);
+    if (result) {
+        nvt_log_load_fw_fail(ext, fail_step, result, STATUS_UNSUCCESSFUL);
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    result = nvt_start_scanning(&ext->chip, &ext->fw_info);
+    if (result != 0 && result != NVT_ERR_FW) {
+        nvt_log_load_fw_fail(ext, "scan", result, STATUS_UNSUCCESSFUL);
+        return STATUS_UNSUCCESSFUL;
+    }
+    return STATUS_SUCCESS;
 }
 
 static VOID NvtReleaseAllContacts(NVT_DEV_EXT *ext);
