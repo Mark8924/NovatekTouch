@@ -205,6 +205,13 @@ if ($ReplayFile) {
     if ($pending) { Publish-Move $pending }
     return
 }
+$nativeDock = Join-Path $PSScriptRoot 'M80pPenDock.exe'
+if (Test-Path -LiteralPath $nativeDock) {
+    $dockArgs = @()
+    if ($PenAddress) { $dockArgs += @('--pen-address', $PenAddress) }
+    & $nativeDock @dockArgs
+    exit $LASTEXITCODE
+}
 $mutex = [Threading.Mutex]::new($false, 'Local\Sheng.M80p.PenDock')
 try { $owned = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $owned = $true }
 if (!$owned) { $mutex.Dispose(); return }

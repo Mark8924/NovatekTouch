@@ -14,11 +14,31 @@ function Install-Task($name, $scriptPath, $options) {
     Register-ScheduledTask -TaskName $name -Trigger $trigger -Action $action -Principal $principal -Settings $settings -Force | Out-Null
     Start-ScheduledTask -TaskName $name
 }
+function Install-DirectTask($name, $exePath, $arguments) {
+    $action = if ([string]::IsNullOrWhiteSpace($arguments)) {
+        New-ScheduledTaskAction -Execute $exePath
+    } else {
+        New-ScheduledTaskAction -Execute $exePath -Argument $arguments
+    }
+    if ((Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue).State -eq 'Running') { Stop-ScheduledTask -TaskName $name }
+    Register-ScheduledTask -TaskName $name -Trigger $trigger -Action $action -Principal $principal -Settings $settings -Force | Out-Null
+    Start-ScheduledTask -TaskName $name
+}
+function Stop-LegacyPenScript($scriptName) {
+    $pattern = '(?i)' + [regex]::Escape($scriptName)
+    $session = (Get-Process -Id $PID).SessionId
+    Get-CimInstance Win32_Process -Filter "(Name='powershell.exe' OR Name='wscript.exe') AND SessionId=$session" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -match $pattern } | ForEach-Object {
+            $worker = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
+            if ($worker) { $worker.Kill(); $worker.WaitForExit() }
+        }
+}
 if ($Pressure) {
     $dir = Join-Path $env:LOCALAPPDATA 'Sheng\M80pPressure'
     New-Item -ItemType Directory -Force "$dir\tools", "$dir\out" | Out-Null
     $binary = "$out\M80pPressureBridge.exe"
     $target = "$dir\out\M80pPressureBridge.exe"
+    Stop-LegacyPenScript 'Start-PenBridge.ps1'
     $hash = (Get-FileHash $binary).Hash
     if (!(Test-Path $target) -or (Get-FileHash $target).Hash -ne $hash) {
         $task = Get-ScheduledTask -TaskName 'Sheng M80p Pressure Bridge' -ErrorAction SilentlyContinue
@@ -27,30 +47,24 @@ if ($Pressure) {
         Copy-Item $binary $target -Force
     }
     Copy-Item "$PSScriptRoot\Start-PenBridge.ps1" "$dir\tools" -Force
-    Install-Task 'Sheng M80p Pressure Bridge' "$dir\tools\Start-PenBridge.ps1" '-Watch'
+    Install-DirectTask 'Sheng M80p Pressure Bridge' $target '--watch'
 }
 if ($Dock) {
     $dir = Join-Path $env:LOCALAPPDATA 'Sheng\M80pPenDock'
     $name = 'Sheng M80p Pen Dock Notifications'
     $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
     if ($task.State -eq 'Running') { $task | Stop-ScheduledTask }
-    # Stopping wscript can leave its PowerShell child holding the watcher mutex.
-    $fileArgument = '(?i)\s-File\s+"' + [regex]::Escape("$dir\Watch-PenDock.ps1") + '"(?:\s|$)'
-    $session = (Get-Process -Id $PID).SessionId
-    Get-CimInstance Win32_Process -Filter "Name='powershell.exe' AND SessionId=$session" |
-        Where-Object { $_.CommandLine -match $fileArgument } | ForEach-Object {
-            $worker = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
-            if ($worker) { $worker.Kill(); $worker.WaitForExit() }
-        }
+    Stop-LegacyPenScript 'Watch-PenDock.ps1'
+    Get-Process M80pPenDock -ErrorAction SilentlyContinue | Stop-Process -Force
     New-Item -ItemType Directory -Force $dir | Out-Null
     Copy-Item "$PSScriptRoot\pen-dock\PenTelemetry.ps1" $dir -Force
-    Copy-Item "$out\ReadPenBattery.exe", "$out\FindFocusPen.exe", "$PSScriptRoot\pen-dock\Watch-PenDock.ps1", "$PSScriptRoot\pen-dock\Get-PenDockState.ps1", "$PSScriptRoot\pen-dock\PenPlacement.ps1" $dir -Force
+    Copy-Item "$out\M80pPenDock.exe", "$out\ReadPenBattery.exe", "$out\FindFocusPen.exe", "$PSScriptRoot\pen-dock\Watch-PenDock.ps1", "$PSScriptRoot\pen-dock\Get-PenDockState.ps1", "$PSScriptRoot\pen-dock\PenPlacement.ps1" $dir -Force
     $key = 'HKCU:\Software\Classes\AppUserModelId\Sheng.M80p.PenDock'
     New-Item $key -Force | Out-Null
     New-ItemProperty $key DisplayName -Value 'Xiaomi Focus Pen' -PropertyType String -Force | Out-Null
     New-ItemProperty $key ShowInSettings -Value 1 -PropertyType DWord -Force | Out-Null
-    $options = if ($PenAddress) { "-PenAddress $PenAddress" } else { '' }
-    Install-Task $name "$dir\Watch-PenDock.ps1" $options
+    $options = if ($PenAddress) { "--pen-address $PenAddress" } else { '' }
+    Install-DirectTask $name "$dir\M80pPenDock.exe" $options
 }
 if ($Buttons) {
     $dir = Join-Path $env:LOCALAPPDATA 'Sheng\M80pButtons'
@@ -59,10 +73,12 @@ if ($Buttons) {
     $exe = "$out\M80pPenButtons.exe"
     $hash = (Get-FileHash $exe).Hash
     $target = "$dir\M80pPenButtons.exe"
+    Stop-LegacyPenScript 'Start-PenButtons.ps1'
     if ((Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue).State -eq 'Running') { Stop-ScheduledTask -TaskName $name }
+    Get-Process M80pPenButtons -ErrorAction SilentlyContinue | Where-Object Path -eq $target | Stop-Process -Force
     if (!(Test-Path $target) -or $hash -ne (Get-FileHash $target).Hash) { Copy-Item $exe $target -Force }
     Copy-Item "$PSScriptRoot\pen-buttons\Start-PenButtons.ps1" $dir -Force
-    Install-Task $name "$dir\Start-PenButtons.ps1" ''
+    Install-DirectTask $name $target '--watch'
 }
 if ($SurfaceMode) {
     $dir = Join-Path $env:LOCALAPPDATA 'Sheng\M80pSurfaceMode'

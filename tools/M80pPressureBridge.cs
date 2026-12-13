@@ -16,7 +16,11 @@ class ProbePressure {
     const uint FILE_SHARE_READ_WRITE = 3;
     const uint OPEN_EXISTING = 3;
     const uint FILE_FLAG_OVERLAPPED = 0x40000000;
-    const int RETRY_INTERVAL_MS = 200;
+    const uint CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE = 0;
+    const uint CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL = 0;
+    const uint CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL = 1;
+    const int MAX_TRANSIENT_RETRIES = 3;
+    const int TRANSIENT_RETRY_MS = 250;
 
     static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
 
@@ -27,6 +31,18 @@ class ProbePressure {
         public uint Flags;
         public IntPtr Reserved;
     }
+
+    // Exact 64-bit WDK CM_NOTIFY_FILTER (16-byte header + 400-byte InstanceId[200] union = 416 bytes)
+    [StructLayout(LayoutKind.Explicit, Size = 416)]
+    struct CM_NOTIFY_FILTER {
+        [FieldOffset(0)] public uint cbSize;
+        [FieldOffset(4)] public uint Flags;
+        [FieldOffset(8)] public uint FilterType;
+        [FieldOffset(12)] public uint Reserved;
+        [FieldOffset(16)] public Guid ClassGuid;
+    }
+
+    delegate uint CmNotifyCallback(IntPtr hNotify, IntPtr context, uint action, IntPtr eventData, uint eventDataSize);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
@@ -45,7 +61,15 @@ class ProbePressure {
     [DllImport("setupapi.dll", SetLastError = true)]
     static extern bool SetupDiDestroyDeviceInfoList(IntPtr deviceInfoSet);
 
+    [DllImport("cfgmgr32.dll")]
+    static extern uint CM_Register_Notification(ref CM_NOTIFY_FILTER filter, IntPtr context, CmNotifyCallback callback, out IntPtr notifyContext);
+    [DllImport("cfgmgr32.dll")]
+    static extern uint CM_Unregister_Notification(IntPtr notifyContext);
+
     static volatile bool g_stopping = false;
+    static readonly AutoResetEvent g_deviceChanged = new AutoResetEvent(false);
+    static readonly ManualResetEvent g_stopEvent = new ManualResetEvent(false);
+    static CmNotifyCallback g_notifyDelegate;
 
     static void SendPressure(SafeFileHandle handle, int pressure) {
         byte[] report = { 0x0B, (byte)pressure, (byte)(pressure >> 8) };
@@ -100,6 +124,28 @@ class ProbePressure {
         return null;
     }
 
+    static IntPtr RegisterHidNotifications() {
+        Guid hidGuid;
+        HidD_GetHidGuid(out hidGuid);
+        var filter = new CM_NOTIFY_FILTER {
+            cbSize = 416,
+            Flags = 0,
+            FilterType = CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE,
+            Reserved = 0,
+            ClassGuid = hidGuid
+        };
+        g_notifyDelegate = delegate(IntPtr hNotify, IntPtr context, uint action, IntPtr eventData, uint eventDataSize) {
+            if (action == CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL ||
+                action == CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL) {
+                g_deviceChanged.Set();
+            }
+            return 0;
+        };
+        IntPtr handle;
+        uint cr = CM_Register_Notification(ref filter, IntPtr.Zero, g_notifyDelegate, out handle);
+        return cr == 0 ? handle : IntPtr.Zero;
+    }
+
     static int Main(string[] args) {
         if (args.Length == 1 && args[0] == "--list") {
             var paths = EnumerateHidPaths();
@@ -109,14 +155,19 @@ class ProbePressure {
             if (dst != null) Console.WriteLine(dst);
             return (src != null && dst != null) ? 0 : 1;
         }
-        if (args.Length == 1 && args[0] == "--watch") {
-            return RunWatchLoop();
+        if (args.Length == 0 || (args.Length == 1 && args[0] == "--watch")) {
+            bool created;
+            using (var mutex = new Mutex(true, @"Local\Sheng.M80p.PressureBridge", out created)) {
+                if (!created) return 0;
+                return RunWatchLoop();
+            }
         }
         if (args.Length != 1 && args.Length != 2) return 2;
         bool observe = args.Length == 2 && args[1] == "--observe";
         SafeFileHandle destination = null;
         Console.CancelKeyPress += delegate(object sender, ConsoleCancelEventArgs e) {
             g_stopping = true;
+            g_stopEvent.Set();
             TrySendZero(destination);
         };
         try {
@@ -143,15 +194,23 @@ class ProbePressure {
         string sinkPath = null;
         Console.CancelKeyPress += delegate(object sender, ConsoleCancelEventArgs e) {
             g_stopping = true;
+            g_stopEvent.Set();
             TrySendZero(sink);
         };
+        // Register PnP interface notifications BEFORE the initial enumeration so no arrival is missed.
+        IntPtr notifyHandle = RegisterHidNotifications();
+        WaitHandle[] waitHandles = { g_stopEvent, g_deviceChanged };
+        int consecutiveFailures = 0;
         try {
             while (!g_stopping) {
                 var paths = EnumerateHidPaths();
                 string srcPath = FindHidPath(paths, "vid&010022_pid&4d80", "col03");
                 string curSinkPath = FindHidPath(paths, "nvtk3653", "col06");
                 if (srcPath == null || curSinkPath == null) {
-                    Thread.Sleep(RETRY_INTERVAL_MS);
+                    consecutiveFailures = 0;
+                    // Zero-polling sleep until Windows PnP signals a HID interface arrival/removal.
+                    int waitMs = notifyHandle != IntPtr.Zero ? Timeout.Infinite : 2000;
+                    if (WaitHandle.WaitAny(waitHandles, waitMs) == 0) break;
                     continue;
                 }
                 if (sink == null || sink.IsInvalid || sink.IsClosed ||
@@ -160,29 +219,42 @@ class ProbePressure {
                     var opened = CreateFile(curSinkPath, GENERIC_WRITE, FILE_SHARE_READ_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
                     if (opened.IsInvalid) {
                         opened.Dispose();
-                        Thread.Sleep(RETRY_INTERVAL_MS);
+                        consecutiveFailures++;
+                        int waitMs = (notifyHandle != IntPtr.Zero && consecutiveFailures >= MAX_TRANSIENT_RETRIES)
+                            ? Timeout.Infinite : TRANSIENT_RETRY_MS;
+                        if (WaitHandle.WaitAny(waitHandles, waitMs) == 0) break;
                         continue;
                     }
                     sink = opened;
                     sinkPath = curSinkPath;
                 }
+                var runTimer = Stopwatch.StartNew();
                 try {
                     Probe(srcPath, sink, false).GetAwaiter().GetResult();
+                    consecutiveFailures = 0;
                 } catch (Win32Exception) {
-                    // Could be either transient BLE drop or sink driver restart; re-verify sink quickly.
                     if (sink != null) {
                         sink.Dispose();
                         sink = null;
                         sinkPath = null;
                     }
+                    consecutiveFailures = runTimer.ElapsedMilliseconds > 2000 ? 0 : consecutiveFailures + 1;
                 } catch (Exception) {
-                    // Transient BLE HID disconnect / IOException: keep sink alive and reconnect immediately
-                    // without sending Feature 0x0B = 0 so hover/M80p scan survives brief BLE glitches.
+                    // Transient BLE HID disconnect / IOException: keep sink alive without sending 0
+                    // so hover/M80p scan survives brief BLE glitches.
+                    consecutiveFailures = runTimer.ElapsedMilliseconds > 2000 ? 0 : consecutiveFailures + 1;
                 }
-                if (!g_stopping) Thread.Sleep(RETRY_INTERVAL_MS);
+                if (!g_stopping) {
+                    // If the device repeatedly fails to open/read without departing, stop retrying
+                    // and sleep cleanly until the next PnP device interface event.
+                    int waitMs = (notifyHandle != IntPtr.Zero && consecutiveFailures >= MAX_TRANSIENT_RETRIES)
+                        ? Timeout.Infinite : TRANSIENT_RETRY_MS;
+                    if (WaitHandle.WaitAny(waitHandles, waitMs) == 0) break;
+                }
             }
             return 0;
         } finally {
+            if (notifyHandle != IntPtr.Zero) CM_Unregister_Notification(notifyHandle);
             if (sink != null) {
                 if (g_stopping) TrySendZero(sink);
                 sink.Dispose();
