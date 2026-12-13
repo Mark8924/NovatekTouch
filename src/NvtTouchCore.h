@@ -35,17 +35,20 @@
 #define NVT_LONG_AXIS_MAX 30480
 #define NVT_SHORT_AXIS_MAX 20320
 
-#define NVT_NOISE_THRESHOLD 100
-#define NVT_PEAK_THRESHOLD 220
-#define NVT_DOWN_THRESHOLD 300
-#define NVT_UP_THRESHOLD 220
-#define NVT_COORDINATE_REDUCE 60
+#define NVT_NOISE_THRESHOLD 85
+#define NVT_PEAK_THRESHOLD 150
+#define NVT_DOWN_THRESHOLD 190
+#define NVT_UP_THRESHOLD 150
+#define NVT_COORDINATE_REDUCE 50
 #define NVT_PALM_MIN_NODES 60
-// The reference follows the slow drift of the panel: in a frame without a node at the peak threshold every node moves
-// 1/NVT_REFERENCE_RATE of the way to its value (nodes near a finger are left alone: absorbing its fringe would shift its centroid).
-// A reference taken once at startup drifted far enough in ten minutes for maxima above the noise floor to appear all over the panel
-// (int-274: 51765 merges).
+// The reference follows the slow drift of the panel: in quiet frames without a node at the peak threshold,
+// quiet nodes below NVT_REFERENCE_GUARD move 1/NVT_REFERENCE_RATE toward their value every NVT_REFERENCE_INTERVAL
+// frames (matching HyperOS base_trace so a light/approaching finger is never absorbed into the baseline).
+// Thresholds match Xiaomi HyperOS n81a_nova_thp_config.ini adapt_lgm_thres / film compensation
+// (adapt_mc_peak_thd_min=150, adapt_down_thd_min=180, adapt_up_thd_min=150).
 #define NVT_REFERENCE_RATE 32
+#define NVT_REFERENCE_GUARD 70
+#define NVT_REFERENCE_INTERVAL 8
 
 struct nvt_contact {
     int slot, tracking_id;
@@ -71,6 +74,7 @@ struct nvt_touch_core {
     int16_t reference[NVT_NODES];
     int have_reference;
     unsigned startup_count;
+    unsigned ref_quiet_frames;
     int16_t startup[NVT_STARTUP_FRAMES][NVT_NODES];   // collected until the median reference is formed
     // Raw frame-to-frame movement of tracked contacts that moved less than 4 * NVT_FUZZ (a resting or slow finger): frames, summed
     // and largest step per axis, in coordinate units: the noise the filter has to cover. Smoothed: the reported steps of those frames,

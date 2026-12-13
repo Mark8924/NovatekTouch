@@ -6,6 +6,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
 class ProbePressure {
@@ -21,6 +22,7 @@ class ProbePressure {
     const uint CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL = 1;
     const int MAX_TRANSIENT_RETRIES = 3;
     const int TRANSIENT_RETRY_MS = 250;
+    const int MAX_BACKOFF_MS = 3000;
 
     static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
 
@@ -147,6 +149,30 @@ class ProbePressure {
     }
 
     static int Main(string[] args) {
+        if (args.Length == 1 && args[0] == "--diag") {
+            var paths = EnumerateHidPaths();
+            string src = FindHidPath(paths, "vid&010022_pid&4d80", "col03");
+            string dst = FindHidPath(paths, "nvtk3653", "col06");
+            Console.WriteLine("src=" + (src ?? "NULL"));
+            Console.WriteLine("dst=" + (dst ?? "NULL"));
+            IntPtr nh = RegisterHidNotifications();
+            Console.WriteLine("cmNotify=" + (nh != IntPtr.Zero ? "OK" : "FAIL"));
+            if (nh != IntPtr.Zero) CM_Unregister_Notification(nh);
+            bool okDst = false, okSrc = false;
+            if (dst != null) {
+                using (var h = CreateFile(dst, GENERIC_WRITE, FILE_SHARE_READ_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero)) {
+                    okDst = !h.IsInvalid;
+                    Console.WriteLine("openDst=" + okDst + " err=" + Marshal.GetLastWin32Error());
+                }
+            }
+            if (src != null) {
+                using (var h = CreateFile(src, GENERIC_READ, FILE_SHARE_READ_WRITE, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, IntPtr.Zero)) {
+                    okSrc = !h.IsInvalid;
+                    Console.WriteLine("openSrc=" + okSrc + " err=" + Marshal.GetLastWin32Error());
+                }
+            }
+            return (okDst && okSrc) ? 0 : 1;
+        }
         if (args.Length == 1 && args[0] == "--list") {
             var paths = EnumerateHidPaths();
             string src = FindHidPath(paths, "vid&010022_pid&4d80", "col03");
@@ -197,8 +223,12 @@ class ProbePressure {
             g_stopEvent.Set();
             TrySendZero(sink);
         };
-        // Register PnP interface notifications BEFORE the initial enumeration so no arrival is missed.
+        // Register PnP interface notifications and Resume handler BEFORE the initial enumeration.
         IntPtr notifyHandle = RegisterHidNotifications();
+        PowerModeChangedEventHandler powerCb = delegate(object s, PowerModeChangedEventArgs e) {
+            if (e.Mode == PowerModes.Resume) g_deviceChanged.Set();
+        };
+        SystemEvents.PowerModeChanged += powerCb;
         WaitHandle[] waitHandles = { g_stopEvent, g_deviceChanged };
         int consecutiveFailures = 0;
         try {
@@ -208,7 +238,7 @@ class ProbePressure {
                 string curSinkPath = FindHidPath(paths, "nvtk3653", "col06");
                 if (srcPath == null || curSinkPath == null) {
                     consecutiveFailures = 0;
-                    // Zero-polling sleep until Windows PnP signals a HID interface arrival/removal.
+                    // Zero-polling sleep ONLY when the paired pen or touchscreen interface is genuinely absent.
                     int waitMs = notifyHandle != IntPtr.Zero ? Timeout.Infinite : 2000;
                     if (WaitHandle.WaitAny(waitHandles, waitMs) == 0) break;
                     continue;
@@ -220,8 +250,7 @@ class ProbePressure {
                     if (opened.IsInvalid) {
                         opened.Dispose();
                         consecutiveFailures++;
-                        int waitMs = (notifyHandle != IntPtr.Zero && consecutiveFailures >= MAX_TRANSIENT_RETRIES)
-                            ? Timeout.Infinite : TRANSIENT_RETRY_MS;
+                        int waitMs = Math.Min(TRANSIENT_RETRY_MS * (1 << Math.Min(consecutiveFailures - 1, 4)), MAX_BACKOFF_MS);
                         if (WaitHandle.WaitAny(waitHandles, waitMs) == 0) break;
                         continue;
                     }
@@ -245,15 +274,17 @@ class ProbePressure {
                     consecutiveFailures = runTimer.ElapsedMilliseconds > 2000 ? 0 : consecutiveFailures + 1;
                 }
                 if (!g_stopping) {
-                    // If the device repeatedly fails to open/read without departing, stop retrying
-                    // and sleep cleanly until the next PnP device interface event.
-                    int waitMs = (notifyHandle != IntPtr.Zero && consecutiveFailures >= MAX_TRANSIENT_RETRIES)
-                        ? Timeout.Infinite : TRANSIENT_RETRY_MS;
+                    // Never sleep Timeout.Infinite while the BLE HID interface is still present:
+                    // Windows does not always emit a new PnP arrival when a sleeping BLE pen wakes up.
+                    int waitMs = consecutiveFailures <= 1
+                        ? TRANSIENT_RETRY_MS
+                        : Math.Min(TRANSIENT_RETRY_MS * (1 << Math.Min(consecutiveFailures - 1, 4)), MAX_BACKOFF_MS);
                     if (WaitHandle.WaitAny(waitHandles, waitMs) == 0) break;
                 }
             }
             return 0;
         } finally {
+            SystemEvents.PowerModeChanged -= powerCb;
             if (notifyHandle != IntPtr.Zero) CM_Unregister_Notification(notifyHandle);
             if (sink != null) {
                 if (g_stopping) TrySendZero(sink);
