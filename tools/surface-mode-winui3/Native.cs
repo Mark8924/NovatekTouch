@@ -27,8 +27,25 @@ internal static class Native
     [DllImport("gdi32")] static extern nint CreateRoundRectRgn(int x, int y, int right, int bottom, int w, int h);
     [DllImport("gdi32")] static extern bool DeleteObject(nint obj);
     [DllImport("user32")] static extern int SetWindowRgn(nint hwnd, nint region, bool redraw);
+    [DllImport("dwmapi")] static extern int DwmSetWindowAttribute(nint hwnd, int attr, ref int value, int size);
 
     internal static nint Handle(Window window) => WinRT.Interop.WindowNative.GetWindowHandle(window);
+
+    internal static void ApplyWindowChrome(Window window, bool dark, bool noBorder = false)
+    {
+        const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+        const int DWMWA_BORDER_COLOR = 34;
+        const int DWMWA_COLOR_NONE = unchecked((int)0xFFFFFFFE);
+        const int DWMWA_COLOR_DEFAULT = unchecked((int)0xFFFFFFFF);
+        nint h = Handle(window);
+        if (h == 0) return;
+        int useDark = dark ? 1 : 0;
+        DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, ref useDark, sizeof(int));
+        int borderColor = noBorder
+            ? DWMWA_COLOR_NONE
+            : (dark ? 0x00343434 : DWMWA_COLOR_DEFAULT);
+        DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR, ref borderColor, sizeof(int));
+    }
 
     internal static (Rect Area, double Scale) WorkArea(PointInt32? anchor = null)
     {

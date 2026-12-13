@@ -80,6 +80,7 @@ public sealed partial class TrayFlyoutWindow : Window
         int h = Math.Min((int)Math.Round(728 * scale), area.Bottom - area.Top - 2 * margin);
         Scroller.ChangeView(null, 0, null, true);
         AppWindow.MoveAndResize(new RectInt32(area.Right - w - margin, area.Bottom - h - margin, w, h));
+        Native.ApplyWindowChrome(this, app.Config.IsDark);
         Activate();
         Native.SetForegroundWindow(Native.Handle(this));
     }
@@ -88,6 +89,7 @@ public sealed partial class TrayFlyoutWindow : Window
     {
         Root.RequestedTheme = app.Theme;
         ThemeIcon.Glyph = app.Config.IsDark ? "\uE706" : "\uE708";
+        Native.ApplyWindowChrome(this, app.Config.IsDark);
     }
 
     void ChangeTheme(object sender, RoutedEventArgs e) => app.ToggleTheme();
