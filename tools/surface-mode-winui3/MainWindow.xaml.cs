@@ -35,9 +35,17 @@ public sealed partial class MainWindow : Window
 
     void ApplyTheme()
     {
+        bool dark = App.Instance.Config.IsDark;
         Root.RequestedTheme = App.Instance.Theme;
-        ThemeIcon.Glyph = App.Instance.Config.IsDark ? "\uE706" : "\uE708";
-        AppWindow.TitleBar.ButtonForegroundColor = App.Instance.Config.IsDark ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black;
+        ThemeIcon.Glyph = dark ? "\uE706" : "\uE708";
+        var tb = AppWindow.TitleBar;
+        tb.ButtonForegroundColor = dark ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black;
+        tb.ButtonHoverForegroundColor = dark ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black;
+        tb.ButtonPressedForegroundColor = dark ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black;
+        tb.ButtonInactiveForegroundColor = dark
+            ? Windows.UI.Color.FromArgb(255, 160, 160, 160)
+            : Windows.UI.Color.FromArgb(255, 110, 110, 110);
+        Native.ApplyWindowChrome(this, dark);
     }
 
     void ChangeTheme(object sender, RoutedEventArgs args) => App.Instance.ToggleTheme();
@@ -46,13 +54,15 @@ public sealed partial class MainWindow : Window
     {
         Nav.SelectedItem = Nav.MenuItems[page];
         Activate();
-        Native.ShowWindow(Native.Handle(this), 9);
+        nint h = Native.Handle(this);
+        Native.ShowWindow(h, Native.IsIconic(h) ? 9 : 5);
         EnsureInWorkArea();
-        Native.SetForegroundWindow(Native.Handle(this));
+        Native.SetForegroundWindow(h);
     }
 
     internal void EnsureInWorkArea()
     {
+        if (Native.IsZoomed(Native.Handle(this))) return;
         var pos = AppWindow.Position;
         var size = AppWindow.Size;
         var (area, scale) = Native.WorkArea(pos);

@@ -20,6 +20,7 @@ public sealed partial class FpsHudWindow : Window
     double targetDpi, targetZoom;
     readonly double createdScale;
     bool disposed;
+    bool? lastDark;
     (int Width, int Height, bool Locked, int Opacity) previous;
 
     public FpsHudWindow(double scale = 0)
@@ -64,6 +65,11 @@ public sealed partial class FpsHudWindow : Window
         var s = app.Stats;
         double zoom = c.Scale / 100d;
         Root.RequestedTheme = app.Theme;
+        if (lastDark != c.IsDark)
+        {
+            Native.ApplyWindowChrome(this, c.IsDark, noBorder: true);
+            lastDark = c.IsDark;
+        }
         void Label(TextBlock block, bool show, string text, double size = 13)
         {
             block.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
