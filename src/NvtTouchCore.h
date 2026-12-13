@@ -35,20 +35,49 @@
 #define NVT_LONG_AXIS_MAX 30480
 #define NVT_SHORT_AXIS_MAX 20320
 
-#define NVT_NOISE_THRESHOLD 85
-#define NVT_PEAK_THRESHOLD 150
-#define NVT_DOWN_THRESHOLD 190
-#define NVT_UP_THRESHOLD 150
-#define NVT_COORDINATE_REDUCE 50
+// Official Xiaomi Pad 6S Pro (sheng / n81a) odm/firmware/n81a_nova_thp_config.ini thresholds:
+//   threshold1: filter_noise=100, domain_noise=100, mc_peak_thd=220
+//   threshold3: touch_down_threshold=300, touch_up_threshold=220
+#define NVT_NOISE_THRESHOLD 100
+#define NVT_PEAK_THRESHOLD 220
+#define NVT_DOWN_THRESHOLD 300
+#define NVT_UP_THRESHOLD 220
+#define NVT_COORDINATE_REDUCE 60
 #define NVT_PALM_MIN_NODES 60
-// The reference follows the slow drift of the panel: in quiet frames without a node at the peak threshold,
-// quiet nodes below NVT_REFERENCE_GUARD move 1/NVT_REFERENCE_RATE toward their value every NVT_REFERENCE_INTERVAL
-// frames (matching HyperOS base_trace so a light/approaching finger is never absorbed into the baseline).
-// Thresholds match Xiaomi HyperOS n81a_nova_thp_config.ini adapt_lgm_thres / film compensation
-// (adapt_mc_peak_thd_min=150, adapt_down_thd_min=180, adapt_up_thd_min=150).
-#define NVT_REFERENCE_RATE 32
-#define NVT_REFERENCE_GUARD 70
-#define NVT_REFERENCE_INTERVAL 8
+
+// Official adapt_lgm_thres (n81a_nova_thp_config.ini lines 400-409 & libtouchreport.so):
+// Dynamically steps thresholds down across 6 discrete levels ONLY after sustained weak-grounded
+// (LGM) single-finger interior strokes, and snaps back up immediately on normal grounded touches.
+#define NVT_LGM_INTERVALS 6
+#define NVT_LGM_TH_MAX 950
+#define NVT_LGM_TH_MIN 500
+#define NVT_LGM_PEAK_MIN 150
+#define NVT_LGM_DOWN_MIN 180
+#define NVT_LGM_UP_MIN 150
+#define NVT_LGM_DEGRADE_SCORE_THD 15
+
+// Official edge area anti-mistouch (n81a_nova_thp_config.ini edge section lines 49-52 &
+// libtouchreport.so report_point_edge_area_filter): suppresses bezel-grip contacts spanning
+// >= 9 border nodes above delta 100 within 67 panel px (670 super-res units) of the screen edge.
+#define NVT_EDGE_AREA_PEAK_THD 100
+#define NVT_EDGE_AREA_PEAK_NUM_THD 9
+#define NVT_EDGE_AREA_AXIS_THD (67 * NVT_SUPER_RESOLUTION)
+
+// Official big_area_param frame-level palm suppression (n81a_nova_thp_config.ini lines 334-356).
+#define NVT_PALM_MC_AREA_THD 300
+#define NVT_PALM_MC_NEG_AREA_THD (-300)
+#define NVT_PALM_AREA_NUM_L1 110
+#define NVT_PALM_NEG_AREA_NUM_L1 30
+#define NVT_PALM_AREA_NUM_L2 70
+#define NVT_PALM_NEG_AREA_NUM_L2 30
+#define NVT_PALM_POS_NEG_AREA_SUM 120
+#define NVT_PALM_RETAIN_FRAMES 40
+
+// Official base_trace (n81a_nova_thp_config.ini lines 358-366):
+// base_trace_frame_interval=83 ms (~10 frames @ 120 Hz), mc_base_trace_rate=12.
+#define NVT_REFERENCE_RATE 12
+#define NVT_REFERENCE_INTERVAL 10
+#define NVT_BASE_ABNORMAL_NEG_THD (-700)
 
 struct nvt_contact {
     int slot, tracking_id;
@@ -64,6 +93,7 @@ struct nvt_slot {
     int dx, dy;      // the last raw step per frame: tracking looks for the blob where the finger is heading
     int missed;      // consecutive frames without a matching blob (held while <= NVT_HOLD_FRAMES)
     int miss_reason; // why the first of those frames had no match (NVT_MISS_*)
+    int edge_suppressed; // sticky report_point_edge_area_filter suppression until contact lifts
 };
 
 // Why a tracked finger found no blob: none at all, the nearest beyond the tracking radius, below the up threshold, palm-sized, or already
@@ -75,6 +105,20 @@ struct nvt_touch_core {
     int have_reference;
     unsigned startup_count;
     unsigned ref_quiet_frames;
+    // Dynamic LGM adaptive threshold state (official adapt_lgm_thres, level 0..NVT_LGM_INTERVALS-1).
+    int lgm_level;
+    int lgm_degrade_score;
+    int lgm_pending_min_plus1; // 0 = none, otherwise (min_level + 1)
+    int lgm_has_updated;
+    int lgm_was_touching;
+    int lgm_stroke_max_fingers;
+    int lgm_stroke_frames;
+    int lgm_valid_frames;
+    int lgm_stroke_max_peak;
+    int cur_peak_thd, cur_down_thd, cur_up_thd;
+    // Frame-level palm retain countdown (official big_area_param.palm_retain_time=40).
+    int palm_retain;
+    uint64_t edge_suppressed_frames, palm_frames;
     int16_t startup[NVT_STARTUP_FRAMES][NVT_NODES];   // collected until the median reference is formed
     // Raw frame-to-frame movement of tracked contacts that moved less than 4 * NVT_FUZZ (a resting or slow finger): frames, summed
     // and largest step per axis, in coordinate units: the noise the filter has to cover. Smoothed: the reported steps of those frames,

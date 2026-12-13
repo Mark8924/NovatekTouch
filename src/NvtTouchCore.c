@@ -46,6 +46,47 @@ int nvt_touch_map_edge_axis(int value, int maximum, int low_edge_bias) {
 
 void nvt_touch_reset(struct nvt_touch_core *core) {
     memset(core, 0, sizeof(*core));
+    core->cur_peak_thd = NVT_PEAK_THRESHOLD;
+    core->cur_down_thd = NVT_DOWN_THRESHOLD;
+    core->cur_up_thd   = NVT_UP_THRESHOLD;
+}
+
+// Official adapt_lgm_thres tables (odm/firmware/n81a_nova_thp_config.ini + odm/lib64/libtouchreport.so):
+//   lgm_intervals=6, th_max=950, th_min=500 -> step = (950-500)/(6-2) = 112 -> {950, 838, 726, 614, 502}
+//   peak: 220..150 (step 14), down: 300..180 (step 24), up: 220..150 (step 14)
+static const int kLgmTh[NVT_LGM_INTERVALS - 1] = { 950, 838, 726, 614, 502 };
+static const int kLgmPeak[NVT_LGM_INTERVALS]   = { 220, 206, 192, 178, 164, 150 };
+static const int kLgmDown[NVT_LGM_INTERVALS]   = { 300, 276, 252, 228, 204, 180 };
+static const int kLgmUp[NVT_LGM_INTERVALS]     = { 220, 206, 192, 178, 164, 150 };
+
+static void lgm_apply_level(struct nvt_touch_core *core, int lvl) {
+    if (lvl < 0) lvl = 0;
+    if (lvl >= NVT_LGM_INTERVALS) lvl = NVT_LGM_INTERVALS - 1;
+    core->lgm_level    = lvl;
+    core->cur_peak_thd = kLgmPeak[lvl];
+    core->cur_down_thd = kLgmDown[lvl];
+    core->cur_up_thd   = kLgmUp[lvl];
+}
+
+static int lgm_level_for_peak(int peak) {
+    int lvl = NVT_LGM_INTERVALS - 1;
+    while (lvl > 0 && peak >= kLgmTh[lvl - 1]) --lvl;
+    return lvl;
+}
+
+static void lgm_reset_stroke(struct nvt_touch_core *core) {
+    core->lgm_was_touching       = 0;
+    core->lgm_stroke_max_fingers = 0;
+    core->lgm_stroke_frames      = 0;
+    core->lgm_valid_frames       = 0;
+    core->lgm_stroke_max_peak    = 0;
+}
+
+static int is_in_edge_zone(int x, int y) {
+    return x <= NVT_EDGE_AREA_AXIS_THD ||
+           x >= (NVT_LONG_AXIS_MAX - 1) - NVT_EDGE_AREA_AXIS_THD ||
+           y <= NVT_EDGE_AREA_AXIS_THD ||
+           y >= (NVT_SHORT_AXIS_MAX - 1) - NVT_EDGE_AREA_AXIS_THD;
 }
 
 // The lowest identifier no active slot holds, 1..NVT_SLOTS. The identifier is the contact's path index upstream, and backboardd drops
@@ -113,12 +154,12 @@ static void follow(struct nvt_slot *slot, int x, int y, int weak) {
 
 // The reason a tracked finger at (x, y) matched none of this frame's blobs, judged by the nearest blob of any kind.
 static int miss_reason(const struct nvt_slot *slot, const struct nvt_contact *found, const int *used, int nfound,
-                       const int (*palms)[2], int npalms) {
+                       const int (*palms)[2], int npalms, int up_thd) {
     int64_t best=-1;int reason=NVT_MISS_NONE;
     for (int c=0;c<nfound;++c) {
         const int64_t dx=(int64_t)found[c].x-slot->x,dy=(int64_t)found[c].y-slot->y,d=dx*dx+dy*dy;
         if (best>=0 && d>=best) continue;
-        best=d;reason=used[c] ? NVT_MISS_TAKEN : found[c].peak<NVT_UP_THRESHOLD ? NVT_MISS_WEAK : NVT_MISS_FAR;
+        best=d;reason=used[c] ? NVT_MISS_TAKEN : found[c].peak<up_thd ? NVT_MISS_WEAK : NVT_MISS_FAR;
     }
     for (int p=0;p<npalms;++p) {
         const int64_t dx=(int64_t)palms[p][0]-slot->x,dy=(int64_t)palms[p][1]-slot->y,d=dx*dx+dy*dy;
@@ -131,10 +172,10 @@ static int miss_reason(const struct nvt_slot *slot, const struct nvt_contact *fo
 
 // The cost of giving a finger blob j (j >= nfound: no blob): the squared distance from where the finger is heading, the radius
 // squared for no blob, more than that for a blob out of reach or too weak to keep a finger.
-static int64_t track_cost(const struct nvt_slot *slot, const struct nvt_contact *found, int nfound, int j, int predict) {
+static int64_t track_cost(const struct nvt_slot *slot, const struct nvt_contact *found, int nfound, int j, int predict, int up_thd) {
     const int64_t r2=(int64_t)TRACK_RADIUS*TRACK_RADIUS;
     if (j>=nfound) return r2;
-    if (found[j].peak<NVT_UP_THRESHOLD) return 4LL*r2;
+    if (found[j].peak<up_thd) return 4LL*r2;
     const int steps = predict ? slot->missed + 1 : 0;
     const int64_t px=slot->x+(int64_t)slot->dx*steps,py=slot->y+(int64_t)slot->dy*steps;
     const int64_t dx=(int64_t)found[j].x-px,dy=(int64_t)found[j].y-py,d=dx*dx+dy*dy;
@@ -144,7 +185,7 @@ static int64_t track_cost(const struct nvt_slot *slot, const struct nvt_contact 
 
 // Least-cost assignment of the active fingers (rows) to the blobs plus one "no blob" column per finger (Hungarian method with
 // potentials, O(rows^2 * columns)); match[slot] gets the blob or -1.
-static void assign_tracks(const struct nvt_touch_core *core, const struct nvt_contact *found, int nfound, int *match) {
+static void assign_tracks(const struct nvt_touch_core *core, const struct nvt_contact *found, int nfound, int *match, int up_thd) {
     enum {COLUMNS=MAX_PEAKS+NVT_SLOTS};
     int rows[NVT_SLOTS+1],n=0;
     for (int s=0;s<NVT_SLOTS;++s) {match[s]=-1;if (core->slots[s].active) rows[++n]=s;}
@@ -163,7 +204,7 @@ static void assign_tracks(const struct nvt_touch_core *core, const struct nvt_co
             const int i0=p[j0];int64_t delta=INT64_MAX;int j1=0;
             for (int j=1;j<=m;++j) {
                 if (used[j]) continue;
-                const int64_t cur=track_cost(&core->slots[rows[i0]],found,nfound,j-1,predict)-u[i0]-v[j];
+                const int64_t cur=track_cost(&core->slots[rows[i0]],found,nfound,j-1,predict,up_thd)-u[i0]-v[j];
                 if (cur<minv[j]) {minv[j]=cur;way[j]=j0;}
                 if (minv[j]<delta) {delta=minv[j];j1=j;}
             }
@@ -179,7 +220,7 @@ static void assign_tracks(const struct nvt_touch_core *core, const struct nvt_co
     for (int j=1;j<=nfound;++j) {
         if (!p[j]) continue;
         const int s=rows[p[j]];
-        if (track_cost(&core->slots[s],found,nfound,j-1,predict)<=r2) match[s]=j-1;
+        if (track_cost(&core->slots[s],found,nfound,j-1,predict,up_thd)<=r2) match[s]=j-1;
     }
 }
 
@@ -198,12 +239,22 @@ static void form_reference(struct nvt_touch_core *core) {
 }
 
 struct peak {int index, value;};
-struct blob {int64_t sum_w, sum_row, sum_col; int peak, area, label;};
+struct blob {
+    int64_t sum_w, sum_row, sum_col;
+    int peak, area, label;
+    int min_row, max_row, min_col, max_col;
+    int peak_row, peak_col, edge_len;
+};
+struct contact_meta {
+    int min_row, max_row, min_col, max_col;
+    int peak_row, peak_col, edge_len;
+};
 
 static int delta_at(const int16_t *m, const int16_t *ref, int index) {return (int)m[index]-(int)ref[index];}
 
 int nvt_touch_process(struct nvt_touch_core *core, const int16_t *matrix, unsigned frame_type,
                       struct nvt_contact *out, int max) {
+    if (core->cur_down_thd <= 0) lgm_apply_level(core, core->lgm_level);
     if (frame_type != 2 && frame_type != 4) return 0;
     if (frame_type == 2 && !core->have_reference) {
         memcpy(core->reference, matrix, sizeof(core->reference));
@@ -216,17 +267,27 @@ int nvt_touch_process(struct nvt_touch_core *core, const int16_t *matrix, unsign
         return -1;
     }
     ++core->frames_by_type[frame_type==4];
+    const int peak_thd = core->cur_peak_thd;
+    const int down_thd = core->cur_down_thd;
+    const int up_thd   = core->cur_up_thd;
+
     int *delta=core->delta;
-    for (int i=0;i<NVT_NODES;++i) delta[i]=delta_at(matrix,core->reference,i);
-    // Slow reference drift: in quiet frames without a finger, adapt only nodes below NVT_REFERENCE_GUARD
-    // every NVT_REFERENCE_INTERVAL frames so light/approaching touches are never absorbed into the baseline.
-    int peak_active=0;
-    for (int i=0;i<NVT_NODES && !peak_active;++i) peak_active=delta[i]>=NVT_PEAK_THRESHOLD;
+    int peak_active=0, pos_300=0, neg_300=0;
+    for (int i=0;i<NVT_NODES;++i) {
+        const int d = delta_at(matrix,core->reference,i);
+        delta[i]=d;
+        if (d >= peak_thd) peak_active=1;
+        if (d >= NVT_PALM_MC_AREA_THD) ++pos_300;
+        else if (d <= NVT_PALM_MC_NEG_AREA_THD) ++neg_300;
+    }
+
+    // Official base_trace (n81a_nova_thp_config.ini): every 83 ms (~10 quiet frames @ 120 Hz)
+    // when no active peak exists, adapt all non-abnormal nodes (delta >= -700) by delta / 12.
     if (!peak_active) {
         if (++core->ref_quiet_frames >= NVT_REFERENCE_INTERVAL) {
             core->ref_quiet_frames = 0;
             for (int i=0;i<NVT_NODES;++i) {
-                if (delta[i] >= NVT_REFERENCE_GUARD) continue;
+                if (delta[i] < NVT_BASE_ABNORMAL_NEG_THD) continue;
                 const int step=delta[i]/NVT_REFERENCE_RATE;
                 core->reference[i]=(int16_t)(core->reference[i]+(step ? step : delta[i]>0 ? 1 : delta[i]<0 ? -1 : 0));
             }
@@ -234,6 +295,30 @@ int nvt_touch_process(struct nvt_touch_core *core, const int16_t *matrix, unsign
         }
     } else {
         core->ref_quiet_frames = 0;
+    }
+
+    // Official big_area_param frame-level palm suppression (n81a_nova_thp_config.ini lines 334-356).
+    const int frame_palm =
+        (pos_300 >= NVT_PALM_AREA_NUM_L1) ||
+        (pos_300 >= NVT_PALM_AREA_NUM_L2 && neg_300 >= NVT_PALM_NEG_AREA_NUM_L2) ||
+        ((pos_300 + neg_300) >= NVT_PALM_POS_NEG_AREA_SUM && neg_300 >= NVT_PALM_NEG_AREA_NUM_L1);
+    if (frame_palm) {
+        core->palm_retain = NVT_PALM_RETAIN_FRAMES;
+        ++core->palm_frames;
+    } else if (core->palm_retain > 0) {
+        if (pos_300 == 0 && !peak_active) core->palm_retain = 0;
+        else --core->palm_retain;
+    }
+    if (core->palm_retain > 0) {
+        for (int s=0;s<NVT_SLOTS;++s) {
+            if (core->slots[s].active) {
+                ++core->ends[NVT_MISS_PALM];
+                core->slots[s].active = 0;
+                core->slots[s].edge_suppressed = 0;
+            }
+        }
+        lgm_reset_stroke(core);
+        return 0;
     }
 
     // Steepest-ascent labelling: every node above the noise floor flows to the local maximum above it.
@@ -293,7 +378,7 @@ int nvt_touch_process(struct nvt_touch_core *core, const int16_t *matrix, unsign
             found[p].y = nvt_touch_map_edge_axis(kRowMap[node / NVT_COLUMNS] * NVT_SUPER_RESOLUTION, NVT_SHORT_AXIS_MAX, 1);
             found[p].peak = peaks[p].value;
         }
-        assign_tracks(core, found, npeaks, match);
+        assign_tracks(core, found, npeaks, match, up_thd);
         for (int s = 0; s < NVT_SLOTS; ++s)
             if (match[s] >= 0 && core->slots[s].age >= 2) reserved[match[s]] = 1;
     }
@@ -323,16 +408,35 @@ int nvt_touch_process(struct nvt_touch_core *core, const int16_t *matrix, unsign
     }
     for (int i=0;i<NVT_NODES;++i) if (label[i]>=0) label[i]=into[label[i]];
     struct blob blobs[MAX_PEAKS];
-    for (int p=0;p<npeaks;++p) memset(&blobs[p],0,sizeof(blobs[p])),blobs[p].peak=peaks[p].value,blobs[p].label=p;
+    for (int p=0;p<npeaks;++p) {
+        memset(&blobs[p],0,sizeof(blobs[p]));
+        blobs[p].peak=peaks[p].value;
+        blobs[p].label=p;
+        blobs[p].min_row=NVT_ROWS;
+        blobs[p].min_col=NVT_COLUMNS;
+        blobs[p].max_row=-1;
+        blobs[p].max_col=-1;
+        blobs[p].peak_row=peaks[p].index/NVT_COLUMNS;
+        blobs[p].peak_col=peaks[p].index%NVT_COLUMNS;
+    }
     for (int i=0;i<NVT_NODES;++i) {
         if (label[i]<0) continue;
         struct blob *b=&blobs[label[i]];
+        const int r=i/NVT_COLUMNS, c=i%NVT_COLUMNS;
+        if (r<b->min_row) b->min_row=r;
+        if (r>b->max_row) b->max_row=r;
+        if (c<b->min_col) b->min_col=c;
+        if (c>b->max_col) b->max_col=c;
+        if ((r==0 || r==NVT_ROWS-1 || c==0 || c==NVT_COLUMNS-1) && delta[i]>=NVT_EDGE_AREA_PEAK_THD) {
+            ++b->edge_len;
+        }
         int floor=peaks[label[i]].value*NVT_CENTROID_FLOOR/100;if (floor<NVT_COORDINATE_REDUCE) floor=NVT_COORDINATE_REDUCE;
         int w=delta[i]-floor;if (w<0) w=0;
-        b->sum_w+=w;b->sum_row+=(int64_t)w*kRowMap[i/NVT_COLUMNS]*NVT_SUPER_RESOLUTION;
-        b->sum_col+=(int64_t)w*kColumnMap[i%NVT_COLUMNS]*NVT_SUPER_RESOLUTION;++b->area;
+        b->sum_w+=w;b->sum_row+=(int64_t)w*kRowMap[r]*NVT_SUPER_RESOLUTION;
+        b->sum_col+=(int64_t)w*kColumnMap[c]*NVT_SUPER_RESOLUTION;++b->area;
     }
     int nfound=0;
+    struct contact_meta meta[MAX_PEAKS];
     int palms[MAX_PEAKS][2];int npalms=0;
     for (int p=0;p<npeaks;++p) {
         struct blob *b=&blobs[p];
@@ -346,27 +450,32 @@ int nvt_touch_process(struct nvt_touch_core *core, const int16_t *matrix, unsign
         y=nvt_touch_map_edge_axis(y,NVT_SHORT_AXIS_MAX,1);
         if (b->area>=NVT_PALM_MIN_NODES) {palms[npalms][0]=x;palms[npalms][1]=y;++npalms;continue;}   // palm-sized, not reported
         found[nfound].slot=-1;found[nfound].tracking_id=0;found[nfound].x=x;found[nfound].y=y;
-        found[nfound].peak=b->peak;found[nfound].area=b->area;found[nfound].weight=(int)b->sum_w;++nfound;
+        found[nfound].peak=b->peak;found[nfound].area=b->area;found[nfound].weight=(int)b->sum_w;
+        meta[nfound].min_row=b->min_row;meta[nfound].max_row=b->max_row;
+        meta[nfound].min_col=b->min_col;meta[nfound].max_col=b->max_col;
+        meta[nfound].peak_row=b->peak_row;meta[nfound].peak_col=b->peak_col;
+        meta[nfound].edge_len=b->edge_len;
+        ++nfound;
     }
     // Track: the assignment of blobs (above the up threshold, within TRACK_RADIUS of each finger's predicted position) to fingers with
     // the least total squared distance; a finger may also take no blob, at the cost of the radius. Matching slot by slot let a finger
     // take its neighbour's blob (int-275: 5 strokes ended "taken"), and so does taking the closest pair first when two fingers move
     // together; measuring from the last position instead of the predicted one ended fast swipes (13 of 125 strokes ended "far").
     int used_contact[MAX_PEAKS]={0};
-    assign_tracks(core,found,nfound,match);
+    assign_tracks(core,found,nfound,match,up_thd);
     for (int s=0;s<NVT_SLOTS;++s) if (match[s]>=0) used_contact[match[s]]=1;
     for (int s=0;s<NVT_SLOTS;++s) {
         struct nvt_slot *slot=&core->slots[s];
         if (!slot->active) continue;
         const int best=match[s];
         if (best<0) {
-            const int reason = miss_reason(slot, found, used_contact, nfound, (const int (*)[2])palms, npalms);
+            const int reason = miss_reason(slot, found, used_contact, nfound, (const int (*)[2])palms, npalms, up_thd);
             if (!slot->missed) slot->miss_reason = reason;
             // Keep a partial dropout, including a fading signal at the finger.
             // An otherwise quiet matrix with only distant noise is a release.
             ++slot->missed;
             if ((peak_active || reason == NVT_MISS_WEAK) && slot->age >= 2 && slot->missed <= NVT_HOLD_FRAMES) continue;
-            ++core->ends[slot->miss_reason];slot->active=0;continue;
+            ++core->ends[slot->miss_reason];slot->active=0;slot->edge_suppressed=0;continue;
         }
         const int dx=found[best].x-slot->x,dy=found[best].y-slot->y,ax=dx<0?-dx:dx,ay=dy<0?-dy:dy;
         slot->dx=dx/(slot->missed+1);slot->dy=dy/(slot->missed+1);
@@ -374,7 +483,7 @@ int nvt_touch_process(struct nvt_touch_core *core, const int16_t *matrix, unsign
         found[best].slot=s;found[best].tracking_id=slot->tracking_id;
         const int px=slot->rx,py=slot->ry;
         slot->x=found[best].x;slot->y=found[best].y;++slot->age;
-        follow(slot,found[best].x,found[best].y,found[best].peak<NVT_DOWN_THRESHOLD);
+        follow(slot,found[best].x,found[best].y,found[best].peak<down_thd);
         // HID decides edge origin from tip-down. Debounce for two samples, but
         // publish the first sample's position on that first visible report.
         if (slot->age == 2) {
@@ -392,10 +501,11 @@ int nvt_touch_process(struct nvt_touch_core *core, const int16_t *matrix, unsign
         }
     }
     for (int c=0;c<nfound;++c) {
-        if (used_contact[c] || found[c].peak<NVT_DOWN_THRESHOLD) continue;
+        if (used_contact[c] || found[c].peak<down_thd) continue;
         for (int s=0;s<NVT_SLOTS;++s) {
             if (core->slots[s].active) continue;
             core->slots[s].active=1;core->slots[s].tracking_id=free_tracking_id(core);core->slots[s].age=1;core->slots[s].missed=0;
+            core->slots[s].edge_suppressed=0;
             core->slots[s].x=found[c].x;core->slots[s].y=found[c].y;
             core->slots[s].rx=found[c].x;core->slots[s].ry=found[c].y;
             core->slots[s].fx=(int64_t)found[c].x*16LL;core->slots[s].fy=(int64_t)found[c].y*16LL;core->slots[s].vx=core->slots[s].vy=0;
@@ -403,14 +513,109 @@ int nvt_touch_process(struct nvt_touch_core *core, const int16_t *matrix, unsign
             found[c].slot=s;found[c].tracking_id=core->slots[s].tracking_id;used_contact[c]=1;break;
         }
     }
+
+    // Official report_point_edge_area_filter (n81a_nova_thp_config.ini edge section & libtouchreport.so @ 0x8c2c0):
+    // Suppress contacts within 67 panel px (670 units) of the screen border when border contact span >= 9 nodes
+    // (delta >= 100), sticky while remaining in the edge zone until lift. Normal fingertip edge taps (edge_len < 9)
+    // pass unaffected.
+    int contact_suppressed[MAX_PEAKS] = {0};
+    for (int c=0;c<nfound;++c) {
+        const int s = found[c].slot;
+        if (s < 0) continue;
+        struct nvt_slot *slot = &core->slots[s];
+        if (is_in_edge_zone(slot->rx, slot->ry)) {
+            if (meta[c].edge_len >= NVT_EDGE_AREA_PEAK_NUM_THD || slot->edge_suppressed) {
+                slot->edge_suppressed = 1;
+                contact_suppressed[c] = 1;
+                ++core->edge_suppressed_frames;
+            }
+        }
+    }
+
+    // Official adapt_lgm_thres state machine (libtouchreport.so @ 0x302e8..0x30cec):
+    // Tracks clean interior single-finger strokes to detect weak grounding (LGM), promotes down through
+    // 6 discrete levels only after degrade_score >= 15, and snaps back immediately on strong grounded
+    // single-finger lift or multi-finger touch (max_peak - 100).
+    int active_vis_slots = 0, matched_vis = 0, single_c = -1, max_active_peak = 0;
+    for (int s=0;s<NVT_SLOTS;++s) {
+        const struct nvt_slot *slot = &core->slots[s];
+        if (!slot->active) continue;
+        if (slot->edge_suppressed && is_in_edge_zone(slot->rx, slot->ry)) continue;
+        ++active_vis_slots;
+    }
+    for (int c=0;c<nfound;++c) {
+        if (found[c].slot < 0 || contact_suppressed[c]) continue;
+        ++matched_vis;
+        single_c = c;
+        if (found[c].peak > max_active_peak) max_active_peak = found[c].peak;
+    }
+    if (active_vis_slots > 0) {
+        if (active_vis_slots >= 2 && max_active_peak > 0) {
+            const int mlvl = lgm_level_for_peak(max_active_peak - 100);
+            if (mlvl < core->lgm_level) {
+                lgm_apply_level(core, mlvl);
+                core->lgm_degrade_score = 0;
+                core->lgm_pending_min_plus1 = 0;
+            }
+        }
+        core->lgm_was_touching = 1;
+        if (core->lgm_stroke_max_fingers < active_vis_slots) {
+            core->lgm_stroke_max_fingers = active_vis_slots;
+        }
+        if (core->lgm_stroke_max_fingers == 1) {
+            const int prev_frames = core->lgm_stroke_frames++;
+            if (matched_vis == 1 && single_c >= 0 && prev_frames >= 5) {
+                const struct contact_meta *m = &meta[single_c];
+                const int area = found[single_c].area;
+                const int col_span = m->max_col - m->min_col;
+                const int row_span = m->max_row - m->min_row;
+                if (area >= 10 && area <= 34 &&
+                    m->peak_col >= 4 && m->peak_col < NVT_COLUMNS - 4 &&
+                    m->peak_row >= 2 && m->peak_row < NVT_ROWS - 2 &&
+                    col_span >= 2 && col_span <= 6 &&
+                    row_span >= 2 && row_span <= 6) {
+                    ++core->lgm_valid_frames;
+                    if (found[single_c].peak > core->lgm_stroke_max_peak) {
+                        core->lgm_stroke_max_peak = found[single_c].peak;
+                    }
+                }
+            }
+        } else {
+            core->lgm_stroke_frames = 0;
+            core->lgm_valid_frames = 0;
+            core->lgm_stroke_max_peak = 0;
+        }
+    } else if (core->lgm_was_touching) {
+        const int frames = core->lgm_stroke_frames;
+        const int valid  = core->lgm_valid_frames;
+        const int max_pk = core->lgm_stroke_max_peak;
+        lgm_reset_stroke(core);
+        if (frames >= 6 && valid > (2 * frames - 10) / 3) {
+            const int lvl = lgm_level_for_peak(max_pk);
+            int pend = core->lgm_pending_min_plus1 ? (core->lgm_pending_min_plus1 - 1) : lvl;
+            if (lvl < pend) pend = lvl;
+            core->lgm_pending_min_plus1 = pend + 1;
+            if (pend > core->lgm_level) {
+                core->lgm_degrade_score += (core->lgm_degrade_score > 0 && !core->lgm_has_updated) ? 5 : 1;
+            }
+            core->lgm_has_updated = 1;
+            if (core->lgm_degrade_score >= NVT_LGM_DEGRADE_SCORE_THD || pend <= core->lgm_level) {
+                lgm_apply_level(core, pend);
+                core->lgm_pending_min_plus1 = 0;
+                core->lgm_degrade_score = 0;
+            }
+        }
+    }
+
     int count=0;
     for (int c=0;c<nfound && count<max;++c) {
-        if (found[c].slot<0 || core->slots[found[c].slot].age<2) continue;   // report from the second frame on
+        if (found[c].slot<0 || contact_suppressed[c] || core->slots[found[c].slot].age<2) continue;   // report from the second frame on
         out[count++]=found[c];
     }
     for (int s=0;s<NVT_SLOTS && count<max;++s) {   // held fingers, where they were last reported
         const struct nvt_slot *slot=&core->slots[s];
         if (!slot->active || !slot->missed || slot->age<2) continue;
+        if (slot->edge_suppressed && is_in_edge_zone(slot->rx, slot->ry)) continue;
         out[count].slot=s;out[count].tracking_id=slot->tracking_id;out[count].x=slot->rx;out[count].y=slot->ry;
         out[count].peak=out[count].area=out[count].weight=0;++count;
     }
