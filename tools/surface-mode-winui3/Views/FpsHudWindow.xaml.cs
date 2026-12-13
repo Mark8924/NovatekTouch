@@ -18,13 +18,34 @@ public sealed partial class FpsHudWindow : Window
     RectInt32 start, target;
     long started;
     double targetDpi, targetZoom;
+    readonly double createdScale;
+    bool disposed;
     (int Width, int Height, bool Locked, int Opacity) previous;
 
-    public FpsHudWindow()
+    public FpsHudWindow(double scale = 0)
     {
+        createdScale = scale > 0 ? scale : Native.WorkArea(new PointInt32(0, 0)).Scale;
         InitializeComponent();
         Native.Floating(this, true);
         resize.Tick += (_, _) => AnimateSize();
+    }
+
+    internal bool NeedsRecreate(double currentScale)
+    {
+        if (disposed) return true;
+        if (Math.Abs(createdScale - currentScale) > 0.01) return true;
+        uint winDpi = Native.GetDpiForWindow(Native.Handle(this));
+        if (winDpi > 0 && Math.Abs(winDpi / 96d - currentScale) > 0.01) return true;
+        if (Root.XamlRoot is { } xr && Math.Abs(xr.RasterizationScale - currentScale) > 0.01) return true;
+        return false;
+    }
+
+    internal void DisposeWindow()
+    {
+        if (disposed) return;
+        disposed = true;
+        resize.Stop();
+        Close();
     }
 
     internal static PointCollection Plot(double[] history, double width, double height)

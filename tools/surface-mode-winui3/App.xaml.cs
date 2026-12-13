@@ -21,8 +21,8 @@ public partial class App : Application
     TrayFlyoutWindow flyout;
     FpsHudWindow overlay;
     MainWindow main;
-    DispatcherTimer sampling, syncing;
-    bool samplingNow;
+    DispatcherTimer sampling, syncing, reopenFlyout;
+    bool samplingNow, reopenFlyoutPending;
     internal bool Exiting { get; private set; }
     internal HardwareBackend.State Device { get; private set; }
     internal TelemetryBackend.Reading Stats { get; private set; }
@@ -44,9 +44,17 @@ public partial class App : Application
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         main = new MainWindow();
-        tray = new TrayIconService(Launch, Refresh, ExitApp);
+        tray = new TrayIconService(Launch, ToggleFlyout, Refresh, OnDisplayChanged, ExitApp);
         sampling = Timer(400, Sample);
         syncing = Timer(3000, Refresh);
+        reopenFlyout = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(260) };
+        reopenFlyout.Tick += (_, _) =>
+        {
+            reopenFlyout.Stop();
+            if (!reopenFlyoutPending || Exiting) return;
+            reopenFlyoutPending = false;
+            ShowFlyout();
+        };
         Launch(initialRequest);
         Refresh();
         Sample();
@@ -60,6 +68,88 @@ public partial class App : Application
         return timer;
     }
 
+    void ToggleFlyout()
+    {
+        if (Exiting) return;
+        reopenFlyoutPending = false;
+        reopenFlyout?.Stop();
+        if (flyout != null)
+        {
+            if (flyout.AppWindow.IsVisible)
+            {
+                flyout.AppWindow.Hide();
+                return;
+            }
+            if (Environment.TickCount64 - flyout.LastDeactivatedTick < 220)
+                return;
+        }
+        ShowFlyout();
+    }
+
+    void ShowFlyout()
+    {
+        if (Exiting) return;
+        var (_, scale) = Native.WorkArea();
+        if (flyout != null && flyout.NeedsRecreate(scale))
+        {
+            flyout.DisposeWindow();
+            flyout = null;
+        }
+        flyout ??= new TrayFlyoutWindow(scale);
+        flyout.ShowPanel();
+        Refresh();
+    }
+
+    void OnDisplayChanged()
+    {
+        if (Exiting) return;
+        Refresh();
+        bool wasVisible = flyout != null && flyout.AppWindow.IsVisible;
+        if (flyout != null)
+        {
+            flyout.DisposeWindow();
+            flyout = null;
+        }
+        if (wasVisible || reopenFlyoutPending)
+        {
+            reopenFlyoutPending = true;
+            reopenFlyout?.Stop();
+            reopenFlyout?.Start();
+        }
+        if (overlay != null)
+        {
+            var scale = Native.WorkArea(Config.PosX == -1 && Config.PosY == -1
+                ? new Windows.Graphics.PointInt32(0, 0)
+                : new Windows.Graphics.PointInt32(Config.PosX, Config.PosY)).Scale;
+            if (overlay.NeedsRecreate(scale))
+            {
+                overlay.DisposeWindow();
+                overlay = null;
+                if (Config.Enabled) EnsureOverlay();
+            }
+            else if (Config.Enabled)
+            {
+                overlay.UpdateHud();
+            }
+        }
+        if (main != null && main.AppWindow.IsVisible)
+            main.EnsureInWorkArea();
+    }
+
+    void EnsureOverlay()
+    {
+        var scale = Native.WorkArea(Config.PosX == -1 && Config.PosY == -1
+            ? new Windows.Graphics.PointInt32(0, 0)
+            : new Windows.Graphics.PointInt32(Config.PosX, Config.PosY)).Scale;
+        if (overlay != null && overlay.NeedsRecreate(scale))
+        {
+            overlay.DisposeWindow();
+            overlay = null;
+        }
+        overlay ??= new FpsHudWindow(scale);
+        overlay.UpdateHud();
+    }
+
     void Launch(int flags)
     {
         if (Exiting) return;
@@ -71,14 +161,16 @@ public partial class App : Application
         if (page is >= 1 and <= 4) Open(page - 1);
         if ((flags & Program.Flyout) != 0)
         {
-            flyout ??= new TrayFlyoutWindow();
-            flyout.ShowPanel();
-            Refresh();
+            reopenFlyoutPending = false;
+            reopenFlyout?.Stop();
+            ShowFlyout();
         }
     }
 
     internal void Open(int page)
     {
+        reopenFlyoutPending = false;
+        reopenFlyout?.Stop();
         flyout?.AppWindow.Hide();
         main.ShowPage(page);
     }
@@ -106,11 +198,7 @@ public partial class App : Application
         }
         Config.Save();
         SettingsChanged?.Invoke();
-        if (Config.Enabled)
-        {
-            overlay ??= new FpsHudWindow();
-            overlay.UpdateHud();
-        }
+        if (Config.Enabled) EnsureOverlay();
         else overlay?.AppWindow.Hide();
     }
 
@@ -124,7 +212,7 @@ public partial class App : Application
             Stats = await Task.Run(() => telemetry.Sample(capture));
             if (Exiting) return;
             StatsChanged?.Invoke();
-            if (Config.Enabled) overlay?.UpdateHud();
+            if (Config.Enabled) EnsureOverlay();
         }
         finally { samplingNow = false; }
     }
@@ -151,13 +239,14 @@ public partial class App : Application
     {
         if (Exiting) return;
         Exiting = true;
+        reopenFlyout?.Stop();
         sampling.Stop();
         syncing.Stop();
         telemetry.Stop();
         tray.Dispose();
         main.Flush();
-        overlay?.Close();
-        flyout?.Close();
+        overlay?.DisposeWindow();
+        flyout?.DisposeWindow();
         main.Close();
         Exit();
     }

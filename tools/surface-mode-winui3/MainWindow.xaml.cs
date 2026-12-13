@@ -47,7 +47,23 @@ public sealed partial class MainWindow : Window
         Nav.SelectedItem = Nav.MenuItems[page];
         Activate();
         Native.ShowWindow(Native.Handle(this), 9);
+        EnsureInWorkArea();
         Native.SetForegroundWindow(Native.Handle(this));
+    }
+
+    internal void EnsureInWorkArea()
+    {
+        var pos = AppWindow.Position;
+        var size = AppWindow.Size;
+        var (area, scale) = Native.WorkArea(pos);
+        int maxW = Math.Max(320, area.Right - area.Left);
+        int maxH = Math.Max(320, area.Bottom - area.Top);
+        int w = Math.Min(size.Width > 0 ? size.Width : (int)(1100 * scale), maxW);
+        int h = Math.Min(size.Height > 0 ? size.Height : (int)(820 * scale), maxH);
+        int x = Math.Clamp(pos.X, area.Left, Math.Max(area.Left, area.Right - w));
+        int y = Math.Clamp(pos.Y, area.Top, Math.Max(area.Top, area.Bottom - h));
+        if (x != pos.X || y != pos.Y || w != size.Width || h != size.Height)
+            AppWindow.MoveAndResize(new RectInt32(x, y, w, h));
     }
 
     void Navigate(NavigationView sender, NavigationViewSelectionChangedEventArgs args)

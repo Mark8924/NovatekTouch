@@ -15,7 +15,7 @@ internal sealed class TrayIconService : IDisposable
     readonly DispatcherQueue dispatcher = DispatcherQueue.GetForCurrentThread();
     readonly WindowProc proc;
     readonly Action<int> launch;
-    readonly Action refresh, shutdown;
+    readonly Action toggleFlyout, refresh, displayChanged, shutdown;
     NotifyData data;
     long lastDeviceChange;
 
@@ -78,10 +78,12 @@ internal sealed class TrayIconService : IDisposable
         return false;
     }
 
-    internal TrayIconService(Action<int> launch, Action refresh, Action shutdown)
+    internal TrayIconService(Action<int> launch, Action toggleFlyout, Action refresh, Action displayChanged, Action shutdown)
     {
         this.launch = launch;
+        this.toggleFlyout = toggleFlyout;
         this.refresh = refresh;
+        this.displayChanged = displayChanged;
         this.shutdown = shutdown;
         proc = ProcessMessage;
         var wc = new WindowClass { Name = ClassName, Proc = proc, Instance = GetModuleHandle(null) };
@@ -102,12 +104,14 @@ internal sealed class TrayIconService : IDisposable
         if (msg == Callback)
         {
             if (l == 0x202 || l == 0x205 || l == 0x400 || l == 0x401)
-                dispatcher.TryEnqueue(() => launch(Program.Flyout));
+                dispatcher.TryEnqueue(() => toggleFlyout());
         }
         else if (msg == ActivateMessage && (long)w is > 0 and < 128)
             dispatcher.TryEnqueue(() => launch((int)w));
         else if (msg == TaskbarCreated) Shell_NotifyIconW(0, ref data);
-        else if (msg == HardwareBackend.WmSyncMsg || msg == 0x7e)
+        else if (msg == 0x7e || msg == 0x2e0 || (msg == 0x1a && w == 0x2f))
+            dispatcher.TryEnqueue(() => displayChanged());
+        else if (msg == HardwareBackend.WmSyncMsg)
             dispatcher.TryEnqueue(() => refresh());
         else if (msg == 0x219 && w == 7)
         {
