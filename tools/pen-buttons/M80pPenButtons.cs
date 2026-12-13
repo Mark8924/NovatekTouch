@@ -1,14 +1,18 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
-// Bridge for the M80p BLE keyboard collection (F13/F14 via M80pKeys.sys) and
+// Event-driven bridge for the M80p BLE keyboard collection (F13/F14 via M80pKeys.sys) and
 // NovatekTouch feature 0x0C (Barrel Switch / native HID Eraser) + Windows Ink shortcuts.
+// Zero polling: uses CM_Register_Notification for PnP arrival/removal and only runs the
+// 50ms repeat/double-click timer while a pen button is actively pressed or awaiting click timeout.
 // Button assignments are live-configurable via HKCU\Software\Sheng\SurfaceMode:
 //   PenMiddleButton (F13, default 1 = Barrel)
 //   PenLowerButton  (F14, default 3 = Shortcut)
@@ -23,9 +27,38 @@ class M80pPenButtons : NativeWindow {
     const int ActionEraser = 2;
     const int ActionShortcut = 3;
 
+    const int WM_APP_REFRESH = 0x8001;
+    const uint DIGCF_PRESENT = 0x00000002;
+    const uint DIGCF_DEVICEINTERFACE = 0x00000010;
+    const uint CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE = 0;
+    const uint CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL = 0;
+    const uint CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL = 1;
+
+    static readonly Guid GUID_DEVINTERFACE_KEYBOARD = new Guid("884b96c3-56ef-11d1-bc8c-00a0c91405dd");
+    static readonly Guid GUID_DEVINTERFACE_HID      = new Guid("4d1e55b2-f16f-11cf-88cb-001111000030");
+    static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
+
     [StructLayout(LayoutKind.Sequential)] struct Device { public ushort page, usage; public uint flags; public IntPtr target; }
     [StructLayout(LayoutKind.Sequential)] struct Header { public uint type, size; public IntPtr device, wparam; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct SP_DEVICE_INTERFACE_DATA {
+        public uint cbSize;
+        public Guid InterfaceClassGuid;
+        public uint Flags;
+        public IntPtr Reserved;
+    }
+    [StructLayout(LayoutKind.Explicit, Size = 416)]
+    struct CM_NOTIFY_FILTER {
+        [FieldOffset(0)] public uint cbSize;
+        [FieldOffset(4)] public uint Flags;
+        [FieldOffset(8)] public uint FilterType;
+        [FieldOffset(12)] public uint Reserved;
+        [FieldOffset(16)] public Guid ClassGuid;
+    }
+
     delegate IntPtr HookProc(int code, IntPtr wparam, IntPtr lparam);
+    delegate uint CmNotifyCallback(IntPtr hNotify, IntPtr context, uint action, IntPtr eventData, uint eventDataSize);
+
     [DllImport("user32.dll", SetLastError=true)] static extern bool RegisterRawInputDevices(Device[] list, uint count, uint size);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern uint GetRawInputDeviceInfo(IntPtr dev, uint cmd, StringBuilder path, ref uint size);
     [DllImport("user32.dll")] static extern uint GetRawInputData(IntPtr raw, uint cmd, IntPtr data, ref uint size, uint headerSize);
@@ -35,15 +68,35 @@ class M80pPenButtons : NativeWindow {
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
     [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, int msg, IntPtr wparam, IntPtr lparam);
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr sec, uint open, uint flags, IntPtr tmpl);
     [DllImport("hid.dll", SetLastError=true)] static extern bool HidD_SetFeature(SafeFileHandle handle, byte[] data, int size);
 
-    readonly SafeFileHandle sink;
-    readonly string sourceCollection;
-    readonly Timer timer = new Timer { Interval=50 };
+    [DllImport("setupapi.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern IntPtr SetupDiGetClassDevs(ref Guid classGuid, IntPtr enumerator, IntPtr hwndParent, uint flags);
+    [DllImport("setupapi.dll", SetLastError=true)]
+    static extern bool SetupDiEnumDeviceInterfaces(IntPtr deviceInfoSet, IntPtr deviceInfoData, ref Guid interfaceClassGuid, uint memberIndex, ref SP_DEVICE_INTERFACE_DATA deviceInterfaceData);
+    [DllImport("setupapi.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern bool SetupDiGetDeviceInterfaceDetail(IntPtr deviceInfoSet, ref SP_DEVICE_INTERFACE_DATA deviceInterfaceData, IntPtr deviceInterfaceDetailData, uint deviceInterfaceDetailDataSize, out uint requiredSize, IntPtr deviceInfoData);
+    [DllImport("setupapi.dll", SetLastError=true)]
+    static extern bool SetupDiDestroyDeviceInfoList(IntPtr deviceInfoSet);
+
+    [DllImport("cfgmgr32.dll")]
+    static extern uint CM_Register_Notification(ref CM_NOTIFY_FILTER filter, IntPtr context, CmNotifyCallback callback, out IntPtr notifyContext);
+    [DllImport("cfgmgr32.dll")]
+    static extern uint CM_Unregister_Notification(IntPtr notifyContext);
+
+    SafeFileHandle sink;
+    string sinkPath;
+    string sourceCollection;
+    readonly bool watchMode;
+    readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 50 };
     readonly Stopwatch clock = Stopwatch.StartNew();
     readonly HookProc hookDelegate;
+    readonly CmNotifyCallback notifyDelegate;
     IntPtr keyHook;
+    IntPtr notifyKbd, notifyHid;
+    bool rawRegistered;
     const int MiddleKey = 0x7c, LowerKey = 0x7d; // F13/F14 from M80pKeys.sys
     int cfgMiddle = ActionBarrel, cfgLower = ActionShortcut;
     bool middleDown, lowerDown;
@@ -53,19 +106,171 @@ class M80pPenButtons : NativeWindow {
     long pressedAt, nextRefresh, clickDeadline = -1;
     IntPtr currentDevice;
 
-    M80pPenButtons(string keyboard, SafeFileHandle destination) {
-        sourceCollection=KeyboardCollection(bootstrapPath: keyboard); sink=destination;
-        if (sourceCollection == null) throw new ArgumentException("Invalid M80p keyboard interface path");
-        ReloadConfig();
-        CreateHandle(new CreateParams { Caption="M80p pen buttons" });
-        var devices=new Device[] { new Device { page=1, usage=6, flags=0x2100, target=Handle } };
-        if (!RegisterRawInputDevices(devices,1,(uint)Marshal.SizeOf(typeof(Device)))) throw new Win32Exception();
-        // Swallow hardware F13/F14 before win32k queues WM_KEYDOWN/WM_KEYUP (and 31ms
-        // typematic repeats) to the foreground app; otherwise OneNote aborts Barrel Lasso
-        // or Eraser mid-stroke when typematic repeats arrive.
+    M80pPenButtons(string keyboard, SafeFileHandle destination, bool watch) {
+        watchMode = watch;
         hookDelegate = KeyboardHook;
-        keyHook = SetWindowsHookEx(13, hookDelegate, GetModuleHandle(null), 0);
-        timer.Tick+=(s,e)=>Tick(); timer.Start();
+        notifyDelegate = OnDeviceNotify;
+        ReloadConfig();
+        CreateHandle(new CreateParams { Caption = "M80p pen buttons" });
+        timer.Tick += (s, e) => Tick();
+
+        if (!watch) {
+            sourceCollection = KeyboardCollection(keyboard);
+            if (sourceCollection == null) throw new ArgumentException("Invalid M80p keyboard interface path");
+            sink = destination;
+            ActivateBridge();
+        } else {
+            // Register PnP interface notifications BEFORE initial scan so zero arrivals are missed.
+            notifyKbd = RegisterInterfaceNotification(GUID_DEVINTERFACE_KEYBOARD);
+            notifyHid = RegisterInterfaceNotification(GUID_DEVINTERFACE_HID);
+            RefreshDevices();
+        }
+    }
+
+    static List<string> EnumerateInterfacePaths(Guid classGuid) {
+        var result = new List<string>();
+        IntPtr devInfo = SetupDiGetClassDevs(ref classGuid, IntPtr.Zero, IntPtr.Zero, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+        if (devInfo == INVALID_HANDLE_VALUE) return result;
+        try {
+            var ifData = new SP_DEVICE_INTERFACE_DATA();
+            ifData.cbSize = (uint)Marshal.SizeOf(typeof(SP_DEVICE_INTERFACE_DATA));
+            for (uint i = 0; SetupDiEnumDeviceInterfaces(devInfo, IntPtr.Zero, ref classGuid, i, ref ifData); ++i) {
+                uint requiredSize = 0;
+                SetupDiGetDeviceInterfaceDetail(devInfo, ref ifData, IntPtr.Zero, 0, out requiredSize, IntPtr.Zero);
+                if (requiredSize <= 4) continue;
+                IntPtr detailBuf = Marshal.AllocHGlobal((int)requiredSize);
+                try {
+                    Marshal.WriteInt32(detailBuf, IntPtr.Size == 8 ? 8 : 6);
+                    uint ignored;
+                    if (SetupDiGetDeviceInterfaceDetail(devInfo, ref ifData, detailBuf, requiredSize, out ignored, IntPtr.Zero)) {
+                        string path = Marshal.PtrToStringUni(new IntPtr(detailBuf.ToInt64() + 4));
+                        if (!string.IsNullOrEmpty(path)) result.Add(path);
+                    }
+                } finally {
+                    Marshal.FreeHGlobal(detailBuf);
+                }
+            }
+        } finally {
+            SetupDiDestroyDeviceInfoList(devInfo);
+        }
+        return result;
+    }
+
+    static string FindPath(List<string> paths, string tokenA, string tokenB) {
+        for (int i = 0; i < paths.Count; ++i) {
+            string p = paths[i];
+            if (p.IndexOf(tokenA, StringComparison.OrdinalIgnoreCase) >= 0 &&
+                p.IndexOf(tokenB, StringComparison.OrdinalIgnoreCase) >= 0) {
+                return p;
+            }
+        }
+        return null;
+    }
+
+    IntPtr RegisterInterfaceNotification(Guid classGuid) {
+        var filter = new CM_NOTIFY_FILTER {
+            cbSize = 416,
+            Flags = 0,
+            FilterType = CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE,
+            Reserved = 0,
+            ClassGuid = classGuid
+        };
+        IntPtr h;
+        uint cr = CM_Register_Notification(ref filter, IntPtr.Zero, notifyDelegate, out h);
+        return cr == 0 ? h : IntPtr.Zero;
+    }
+
+    uint OnDeviceNotify(IntPtr hNotify, IntPtr context, uint action, IntPtr eventData, uint eventDataSize) {
+        if ((action == CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL ||
+             action == CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL) && Handle != IntPtr.Zero) {
+            PostMessage(Handle, WM_APP_REFRESH, IntPtr.Zero, IntPtr.Zero);
+        }
+        return 0;
+    }
+
+    void RefreshDevices() {
+        string kbd = FindPath(EnumerateInterfacePaths(GUID_DEVINTERFACE_KEYBOARD), "vid&010022_pid&4d80", "col02");
+        string hid = FindPath(EnumerateInterfacePaths(GUID_DEVINTERFACE_HID), "nvtk3653", "col06");
+        string newCollection = kbd != null ? KeyboardCollection(kbd) : null;
+
+        if (newCollection == null || hid == null) {
+            DeactivateBridge();
+            return;
+        }
+
+        if (sink == null || sink.IsInvalid || sink.IsClosed ||
+            !string.Equals(sinkPath, hid, StringComparison.OrdinalIgnoreCase)) {
+            CloseSink();
+            var opened = CreateFile(hid, 0x40000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+            if (opened.IsInvalid) {
+                opened.Dispose();
+                DeactivateBridge();
+                return;
+            }
+            if (!HidD_SetFeature(opened, new byte[] { 0x0C, 0, 0 }, 3)) {
+                opened.Dispose();
+                DeactivateBridge();
+                return;
+            }
+            sink = opened;
+            sinkPath = hid;
+        }
+
+        sourceCollection = newCollection;
+        ActivateBridge();
+    }
+
+    void ActivateBridge() {
+        if (!rawRegistered) {
+            var devices = new Device[] { new Device { page = 1, usage = 6, flags = 0x2100, target = Handle } };
+            if (RegisterRawInputDevices(devices, 1, (uint)Marshal.SizeOf(typeof(Device)))) {
+                rawRegistered = true;
+            } else if (!watchMode) {
+                throw new Win32Exception();
+            }
+        }
+        if (keyHook == IntPtr.Zero) {
+            // Swallow hardware F13/F14 before win32k queues WM_KEYDOWN/WM_KEYUP (and 31ms
+            // typematic repeats) to the foreground app; otherwise OneNote aborts Barrel Lasso
+            // or Eraser mid-stroke when typematic repeats arrive.
+            keyHook = SetWindowsHookEx(13, hookDelegate, GetModuleHandle(null), 0);
+        }
+    }
+
+    void DeactivateBridge() {
+        ResetButtonState();
+        DisposeHook();
+        sourceCollection = null;
+        CloseSink();
+    }
+
+    void ResetButtonState() {
+        if (currentPenMod != 0) {
+            currentPenMod = 0;
+            SendPenMod(0);
+        }
+        middleDown = lowerDown = shortcutDown = false;
+        middleActiveAction = lowerActiveAction = ActionDisabled;
+        clickDeadline = -1;
+        currentDevice = IntPtr.Zero;
+        SyncTimer();
+    }
+
+    void CloseSink() {
+        if (sink != null) {
+            if (!sink.IsInvalid && !sink.IsClosed) {
+                try { HidD_SetFeature(sink, new byte[] { 0x0C, 0, 0 }, 3); } catch { }
+            }
+            sink.Dispose();
+            sink = null;
+            sinkPath = null;
+        }
+    }
+
+    void SyncTimer() {
+        bool needed = currentPenMod != 0 || shortcutDown || clickDeadline >= 0;
+        if (needed && !timer.Enabled) timer.Start();
+        else if (!needed && timer.Enabled) timer.Stop();
     }
 
     static int ReadRegAction(RegistryKey k, string name, int fallback) {
@@ -91,7 +296,7 @@ class M80pPenButtons : NativeWindow {
     }
 
     IntPtr KeyboardHook(int code, IntPtr wparam, IntPtr lparam) {
-        if (code >= 0) {
+        if (code >= 0 && sourceCollection != null) {
             int vk = Marshal.ReadInt32(lparam, 0);
             int flags = Marshal.ReadInt32(lparam, 8);
             if ((flags & 0x10) == 0 && (vk == MiddleKey || vk == LowerKey)) {
@@ -108,10 +313,19 @@ class M80pPenButtons : NativeWindow {
         if (keyHook != IntPtr.Zero) { UnhookWindowsHookEx(keyHook); keyHook = IntPtr.Zero; }
     }
 
+    void Cleanup() {
+        if (notifyKbd != IntPtr.Zero) { CM_Unregister_Notification(notifyKbd); notifyKbd = IntPtr.Zero; }
+        if (notifyHid != IntPtr.Zero) { CM_Unregister_Notification(notifyHid); notifyHid = IntPtr.Zero; }
+        DeactivateBridge();
+        timer.Dispose();
+        DestroyHandle();
+    }
+
     static string KeyboardCollection(string bootstrapPath) {
         const string prefix = @"\\?\HID#";
         const string keyboardGuid = "#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}";
-        if (!bootstrapPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+        if (string.IsNullOrEmpty(bootstrapPath) ||
+            !bootstrapPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
             !bootstrapPath.EndsWith(keyboardGuid, StringComparison.OrdinalIgnoreCase)) return null;
         int end = bootstrapPath.IndexOf('#', prefix.Length);
         if (end < 0 || end >= bootstrapPath.Length - keyboardGuid.Length - 1) return null;
@@ -120,7 +334,8 @@ class M80pPenButtons : NativeWindow {
     }
 
     void SendPenMod(byte mode) {
-        var feature=new byte[] {0x0C, mode, 0};
+        if (sink == null || sink.IsInvalid || sink.IsClosed) return;
+        var feature = new byte[] { 0x0C, mode, 0 };
         if (!HidD_SetFeature(sink, feature, 3) && mode != 0)
             Console.Error.WriteLine("Pen modifier feature unavailable: " + Marshal.GetLastWin32Error());
         nextRefresh = clock.ElapsedMilliseconds + 150;
@@ -136,13 +351,14 @@ class M80pPenButtons : NativeWindow {
             currentPenMod = desired;
             SendPenMod(desired);
         }
+        SyncTimer();
     }
 
     static void Shortcut(byte vk) {
-        bool ownWin=(GetAsyncKeyState(0x5B) & 0x8000)==0 && (GetAsyncKeyState(0x5C) & 0x8000)==0;
-        if (ownWin) keybd_event(0x5B,0,1,UIntPtr.Zero);
-        keybd_event(vk,0,0,UIntPtr.Zero); keybd_event(vk,0,2,UIntPtr.Zero);
-        if (ownWin) keybd_event(0x5B,0,3,UIntPtr.Zero);
+        bool ownWin = (GetAsyncKeyState(0x5B) & 0x8000) == 0 && (GetAsyncKeyState(0x5C) & 0x8000) == 0;
+        if (ownWin) keybd_event(0x5B, 0, 1, UIntPtr.Zero);
+        keybd_event(vk, 0, 0, UIntPtr.Zero); keybd_event(vk, 0, 2, UIntPtr.Zero);
+        if (ownWin) keybd_event(0x5B, 0, 3, UIntPtr.Zero);
     }
 
     void HandleShortcut(bool down) {
@@ -155,6 +371,7 @@ class M80pPenButtons : NativeWindow {
             if (clickDeadline >= 0) { clickDeadline = -1; Shortcut(0x82); } // Win+F19
             else clickDeadline = now + SystemInformation.DoubleClickTime;
         }
+        SyncTimer();
     }
 
     void Tick() {
@@ -166,6 +383,7 @@ class M80pPenButtons : NativeWindow {
         if (!shortcutDown && clickDeadline >= 0 && now >= clickDeadline) {
             clickDeadline = -1; Shortcut(0x83); // Win+F20
         }
+        SyncTimer();
     }
 
     void Key(int key, bool down) {
@@ -202,42 +420,53 @@ class M80pPenButtons : NativeWindow {
     }
 
     void ReadKey(IntPtr raw) {
-        uint header=(uint)Marshal.SizeOf(typeof(Header)), size=0;
-        if (GetRawInputData(raw,0x10000003,IntPtr.Zero,ref size,header)!=0 || size<header+16 || size>65536) return;
-        IntPtr p=Marshal.AllocHGlobal((int)size);
+        if (sourceCollection == null) return;
+        uint header = (uint)Marshal.SizeOf(typeof(Header)), size = 0;
+        if (GetRawInputData(raw, 0x10000003, IntPtr.Zero, ref size, header) != 0 || size < header + 16 || size > 65536) return;
+        IntPtr p = Marshal.AllocHGlobal((int)size);
         try {
-            if (GetRawInputData(raw,0x10000003,p,ref size,header)!=size) return;
-            var h=(Header)Marshal.PtrToStructure(p,typeof(Header));
-            if (h.type!=1) return;
-            int key=Marshal.ReadInt16(p,(int)header+6);
-            if (key!=MiddleKey && key!=LowerKey) return;
-            uint chars=1024; var path=new StringBuilder((int)chars);
-            if (GetRawInputDeviceInfo(h.device,0x20000007,path,ref chars)==uint.MaxValue ||
-                !String.Equals(KeyboardCollection(path.ToString()),sourceCollection,StringComparison.OrdinalIgnoreCase)) return;
-            currentDevice=h.device;
-            bool down=(Marshal.ReadInt16(p,(int)header+2)&1)==0;
-            Key(key,down);
+            if (GetRawInputData(raw, 0x10000003, p, ref size, header) != size) return;
+            var h = (Header)Marshal.PtrToStructure(p, typeof(Header));
+            if (h.type != 1) return;
+            int key = Marshal.ReadInt16(p, (int)header + 6);
+            if (key != MiddleKey && key != LowerKey) return;
+            uint chars = 1024; var path = new StringBuilder((int)chars);
+            if (GetRawInputDeviceInfo(h.device, 0x20000007, path, ref chars) == uint.MaxValue ||
+                !String.Equals(KeyboardCollection(path.ToString()), sourceCollection, StringComparison.OrdinalIgnoreCase)) return;
+            currentDevice = h.device;
+            bool down = (Marshal.ReadInt16(p, (int)header + 2) & 1) == 0;
+            Key(key, down);
         } finally { Marshal.FreeHGlobal(p); }
     }
 
     protected override void WndProc(ref Message m) {
-        if (m.Msg==0xff) ReadKey(m.LParam);
-        if (m.Msg==0xfe && m.WParam.ToInt32()==2 && m.LParam==currentDevice) {
-            if (currentPenMod != 0) { currentPenMod = 0; SendPenMod(0); }
-            middleDown = lowerDown = shortcutDown = false;
-            middleActiveAction = lowerActiveAction = ActionDisabled;
-            clickDeadline = -1; currentDevice = IntPtr.Zero;
+        if (m.Msg == WM_APP_REFRESH && watchMode) {
+            RefreshDevices();
+            return;
+        }
+        if (m.Msg == 0xff) ReadKey(m.LParam);
+        if (m.Msg == 0xfe && m.WParam.ToInt32() == 2 && m.LParam == currentDevice) {
+            ResetButtonState();
         }
         base.WndProc(ref m);
     }
 
     [STAThread] static int Main(string[] args) {
-        if (args.Length!=2) return 2;
-        using (var dest=CreateFile(args[1],0x40000000,3,IntPtr.Zero,3,0,IntPtr.Zero)) {
+        if (args.Length == 0 || (args.Length == 1 && args[0] == "--watch")) {
+            bool created;
+            using (var mutex = new Mutex(true, @"Local\Sheng.M80p.PenButtons", out created)) {
+                if (!created) return 0;
+                var window = new M80pPenButtons(null, null, true);
+                try { Application.Run(); } finally { window.Cleanup(); }
+            }
+            return 0;
+        }
+        if (args.Length != 2) return 2;
+        using (var dest = CreateFile(args[1], 0x40000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
             if (dest.IsInvalid) return 3;
-            if (!HidD_SetFeature(dest,new byte[]{0x0C,0,0},3)) return 4;
-            var window=new M80pPenButtons(args[0],dest);
-            try { Application.Run(); } finally { window.DisposeHook(); window.timer.Dispose(); window.SendPenMod(0); window.DestroyHandle(); }
+            if (!HidD_SetFeature(dest, new byte[] { 0x0C, 0, 0 }, 3)) return 4;
+            var window = new M80pPenButtons(args[0], dest, false);
+            try { Application.Run(); } finally { window.Cleanup(); }
         }
         return 0;
     }
