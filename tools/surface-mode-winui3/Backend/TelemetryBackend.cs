@@ -227,7 +227,7 @@ internal sealed class TelemetryBackend {
     double snapFrameMs;
     double snapGpuMs;
     double snapCpuMs;
-    string snapApp = "等待画面";
+    string snapApp = "";
     string snapApi = "IDLE";
     bool hasLiveFrames;
     bool pmMissing;
@@ -324,7 +324,7 @@ internal sealed class TelemetryBackend {
             bool rtD3d9 = (presentRuntime != null && presentRuntime.Equals("D3D9", StringComparison.OrdinalIgnoreCase));
             if (hasD8) return "DX8";
             if (rtD3d9) return "DX9";
-            if (hasOglNative) return "OGL原生";
+            if (hasOglNative) return "OGL Native";
             if (hasOglZink) return "OGL";
             if (hasD9 && hasVk) return "DX9(VK)";
             if (hasD9 && !hasD11 && !hasD12 && !hasA740D11 && !hasA740D12) return "DX9";
@@ -477,7 +477,7 @@ internal sealed class TelemetryBackend {
 
         if (recent.Count == 0) {
             hasLiveFrames = false;
-            snapApp = pmMissing ? "缺少 PresentMon" : "桌面空闲";
+            snapApp = pmMissing ? Lang.T("缺少 PresentMon", "PresentMon missing") : "";
             snapApi = "IDLE";
             graphHistory.Clear();
             return;
@@ -514,7 +514,7 @@ internal sealed class TelemetryBackend {
             }
             if (chosenPid == 0) {
                 hasLiveFrames = false;
-                snapApp = "桌面空闲";
+                snapApp = "";
                 graphHistory.Clear();
                 return;
             }
@@ -608,15 +608,15 @@ internal sealed class TelemetryBackend {
         if (capture) ComputeMetrics();
         else { hasLiveFrames = false; graphHistory.Clear(); }
         string Ms(double ms) => hasLiveFrames && ms >= 0 ? $"{ms:0.0} ms" : "--";
-        string power = batPct < 0 ? "电池不可用" : $"{batPct}%";
+        string power = batPct < 0 ? Lang.T("电池 --", "BAT --") : $"{batPct}%";
         if (batPct >= 0 && batHasWatts) {
             double watts = Math.Abs(batWatts) < 0.05 ? 0.0 : batWatts;
             power += $"  {(batCharging && watts > 0.0 ? "+" : "")}{watts:0.0} W";
         }
         return new(hasLiveFrames ? $"{snapFps:0} FPS" : "-- FPS",
-            hasLiveFrames ? $"低帧 {snapLow1:0}   {snapFrameMs:0.0} ms" : "低帧 --",
-            hasLiveFrames ? snapApi : "空闲", $"GPU {Ms(snapGpuMs)}   CPU {Ms(snapCpuMs)}",
-            snapApp, $"CPU {sysCpuPct}%", $"内存 {ramUsedGb:0.0} GB", power, graphHistory.ToArray());
+            hasLiveFrames ? Lang.T($"低帧 {snapLow1:0}   {snapFrameMs:0.0} ms", $"1% {snapLow1:0}   {snapFrameMs:0.0} ms") : Lang.T("低帧 --", "1% --"),
+            hasLiveFrames ? snapApi : Lang.T("空闲", "IDLE"), $"GPU {Ms(snapGpuMs)}   CPU {Ms(snapCpuMs)}",
+            snapApp, $"CPU {sysCpuPct}%", Lang.T($"内存 {ramUsedGb:0.0} GB", $"RAM {ramUsedGb:0.0} GB"), power, graphHistory.ToArray());
     }
 }
 }

@@ -4,38 +4,32 @@
  <ScrollViewer HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
   <Grid Padding="26,20,26,36">
    <StackPanel MaxWidth="1040" HorizontalAlignment="Stretch" Spacing="14">
-   <TextBlock Text="图形与加速中心" Style="{ThemeResource TitleTextBlockStyle}"/>
+   <TextBlock x:Name="PageTitle" Style="{ThemeResource TitleTextBlockStyle}"/>
    <Border Style="{StaticResource Card}">
     <StackPanel Spacing="12">
-     <TextBlock Text="全局 OpenGL 引擎" Style="{StaticResource Section}"/>
-     <TextBlock x:Name="Engine" Style="{StaticResource Note}" IsTextSelectionEnabled="True"/>
+     <TextBlock x:Name="OglSection" Style="{StaticResource Section}"/>
      <StackPanel Orientation="Horizontal" Spacing="10" x:Name="Drivers">
-      <Button x:Name="Zink" Content="Zink 转译 (默认)" Click="UseZink"/>
-      <Button x:Name="Freedreno" Content="原生 Freedreno (实验性)" Click="UseNative"/>
+      <Button x:Name="Zink" Click="UseZink"/>
+      <Button x:Name="Freedreno" Click="UseNative"/>
      </StackPanel>
-     <TextBlock x:Name="DriverNote" Text="支持免重启即时切换：点击切换后，重新启动 OpenGL 游戏即可使用新引擎，无需重启平板。" Style="{StaticResource Note}"/>
-     <TextBlock x:Name="DriverStatus" TextWrapping="Wrap"/>
+     <TextBlock x:Name="DriverStatus" TextWrapping="Wrap" Visibility="Collapsed"/>
     </StackPanel>
    </Border>
    <Border Style="{StaticResource Card}">
     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-     <StackPanel Spacing="4">
-      <TextBlock Text="窗口化游戏优化 (Flip-Model 零拷贝)" Style="{StaticResource Section}"/>
-      <TextBlock x:Name="WindowedOptNote" Text="自动将旧版 Direct3D 10/11 游戏的传统拷贝交换链升级为 Flip-Model 零拷贝呈现，显著降低 3K 全屏和窗口化延迟（如 Unity 和视觉小说游戏），重启游戏后生效。" Style="{StaticResource Note}"/>
-     </StackPanel>
-     <ToggleSwitch Grid.Column="1" x:Name="WindowedGameOpt" VerticalAlignment="Center" AutomationProperties.Name="窗口化游戏优化"/>
+     <TextBlock x:Name="WindowedOptSection" Style="{StaticResource Section}" VerticalAlignment="Center"/>
+     <ToggleSwitch Grid.Column="1" x:Name="WindowedGameOpt" VerticalAlignment="Center"/>
     </Grid>
    </Border>
    <Border Style="{StaticResource Card}">
     <StackPanel x:Name="Accelerator" Spacing="12">
-     <TextBlock Text="单游戏加速" Style="{StaticResource Section}"/>
-     <TextBlock x:Name="Pack" Style="{StaticResource Note}"/>
+     <TextBlock x:Name="GameSection" Style="{StaticResource Section}"/>
      <StackPanel Orientation="Horizontal" Spacing="8">
-      <Button Content="扫描运行中程序" Click="Scan" Style="{StaticResource AccentButtonStyle}" MinHeight="40"/>
-      <Button Content="手动添加游戏" Click="Browse"/>
-      <Button Content="更新已启用的游戏" Click="Sync"/>
+      <Button x:Name="ScanBtn" Click="Scan" Style="{StaticResource AccentButtonStyle}" MinHeight="40"/>
+      <Button x:Name="BrowseBtn" Click="Browse"/>
+      <Button x:Name="SyncBtn" Click="Sync"/>
      </StackPanel>
-     <TextBlock x:Name="Status" TextWrapping="Wrap"/>
+     <TextBlock x:Name="Status" TextWrapping="Wrap" Visibility="Collapsed"/>
      <StackPanel x:Name="Candidates" Spacing="8"/>
      <StackPanel x:Name="Games" Spacing="12"/>
     </StackPanel>

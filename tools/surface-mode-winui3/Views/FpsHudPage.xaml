@@ -4,15 +4,14 @@
  <ScrollViewer HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
   <Grid Padding="26,20,26,36">
    <StackPanel MaxWidth="1040" HorizontalAlignment="Stretch" Spacing="14">
-   <TextBlock Text="性能监控浮窗" Style="{ThemeResource TitleTextBlockStyle}"/>
+   <TextBlock x:Name="PageTitle" Style="{ThemeResource TitleTextBlockStyle}"/>
    <Border Style="{StaticResource Card}">
     <StackPanel Spacing="12">
      <Grid ColumnDefinitions="*,Auto">
-      <TextBlock Text="显示浮窗" VerticalAlignment="Center" Style="{StaticResource Section}"/>
-      <ToggleSwitch Grid.Column="1" x:Name="Master" AutomationProperties.Name="显示浮窗"/>
+      <TextBlock x:Name="ShowHudSection" VerticalAlignment="Center" Style="{StaticResource Section}"/>
+      <ToggleSwitch Grid.Column="1" x:Name="Master"/>
      </Grid>
      <Grid x:Name="Metrics"/>
-     <TextBlock Style="{StaticResource Note}" Text="拖动浮窗可调整位置。锁定后，触摸和点击会传递给下方应用。浅色和深色设置适用于所有窗口。"/>
      <Grid ColumnDefinitions="*,*" ColumnSpacing="24">
       <Slider x:Name="Alpha" Minimum="35" Maximum="100" StepFrequency="1"/>
       <Slider x:Name="Zoom" Grid.Column="1" Minimum="75" Maximum="175" StepFrequency="5"/>
@@ -21,8 +20,7 @@
    </Border>
    <Border Style="{StaticResource Card}">
     <StackPanel Spacing="12">
-     <TextBlock Text="实时预览" Style="{StaticResource Section}"/>
-     <TextBlock x:Name="Target" Style="{StaticResource Note}"/>
+     <TextBlock x:Name="PreviewSection" Style="{StaticResource Section}"/>
      <TextBlock x:Name="Frames" FontWeight="SemiBold" FontSize="21" TextWrapping="Wrap" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
      <Canvas x:Name="Graph" Height="96" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
       <Polyline x:Name="Trace" Stroke="{ThemeResource AccentTextFillColorPrimaryBrush}" StrokeThickness="2" StrokeLineJoin="Round"/>

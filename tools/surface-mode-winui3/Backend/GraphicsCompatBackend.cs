@@ -41,10 +41,10 @@ public class PeAnalysis {
 
     public string ArchLabel() {
         switch (Arch) {
-            case PeArch.X86: return "x86 (32位)";
-            case PeArch.X64: return "x64 (64位)";
+            case PeArch.X86: return "x86";
+            case PeArch.X64: return "x64";
             case PeArch.Arm64: return "ARM64";
-            default: return "未知架构";
+            default: return Lang.T("未知架构", "Unknown");
         }
     }
 
@@ -53,7 +53,7 @@ public class PeAnalysis {
         if (ImportsD3d9) return "DX9";
         if (ImportsDdraw) return "DX7/DDraw";
         if (ImportsModernApi && !string.IsNullOrEmpty(ModernApiName)) return ModernApiName;
-        return "动态/未显式导入";
+        return Lang.T("动态", "Dynamic");
     }
 }
 
@@ -273,9 +273,9 @@ public static class PeAnalyzer {
                     if (low == "d3d9.dll") { res.ImportsD3d9 = true; if (string.IsNullOrEmpty(res.DetectedSource)) res.DetectedSource = Path.GetFileName(path); }
                     else if (low == "d3d8.dll") { res.ImportsD3d8 = true; if (string.IsNullOrEmpty(res.DetectedSource)) res.DetectedSource = Path.GetFileName(path); }
                     else if (low == "ddraw.dll") { res.ImportsDdraw = true; if (string.IsNullOrEmpty(res.DetectedSource)) res.DetectedSource = Path.GetFileName(path); }
-                    else if (low == "d3d12.dll") { res.ImportsModernApi = true; res.ModernApiName = "DX12 (已原生加速)"; }
-                    else if (low == "d3d11.dll") { res.ImportsModernApi = true; if (string.IsNullOrEmpty(res.ModernApiName)) res.ModernApiName = "DX11 (已走 DXVK)"; }
-                    else if (low == "vulkan-1.dll") { res.ImportsModernApi = true; if (string.IsNullOrEmpty(res.ModernApiName)) res.ModernApiName = "Vulkan (已原生加速)"; }
+                    else if (low == "d3d12.dll") { res.ImportsModernApi = true; res.ModernApiName = "DX12"; }
+                    else if (low == "d3d11.dll") { res.ImportsModernApi = true; if (string.IsNullOrEmpty(res.ModernApiName)) res.ModernApiName = "DX11"; }
+                    else if (low == "vulkan-1.dll") { res.ImportsModernApi = true; if (string.IsNullOrEmpty(res.ModernApiName)) res.ModernApiName = "Vulkan"; }
                     else if (low == "opengl32.dll") { res.ImportsModernApi = true; if (string.IsNullOrEmpty(res.ModernApiName)) res.ModernApiName = "OpenGL"; }
                 }
             }
@@ -364,13 +364,13 @@ public static class CompatManager {
             using (RegistryKey root = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64))
             using (RegistryKey key = root.CreateSubKey(OpenGlSettingsKey)) {
                 if (key == null) {
-                    error = "无法写入当前用户 OpenGL 引擎配置。";
+                    error = Lang.T("无法写入 OpenGL 配置", "Failed to write OpenGL config");
                     return false;
                 }
                 key.SetValue("Engine", val, RegistryValueKind.String);
             }
         } catch (Exception ex) {
-            error = "写入 OpenGL 引擎配置失败: " + ex.Message;
+            error = Lang.T("写入 OpenGL 配置失败: ", "Failed to write OpenGL config: ") + ex.Message;
             return false;
         }
         // Best-effort mirror to HKLM so elevated apps share the same default; never fail if non-admin.
@@ -402,7 +402,7 @@ public static class CompatManager {
         try {
             using (RegistryKey sub = Registry.LocalMachine.OpenSubKey(adapterKeyPath, true)) {
                 if (sub == null) {
-                    error = "无法以写入模式打开显示驱动注册表项。";
+                    error = Lang.T("无法打开驱动注册表", "Failed to open driver registry key");
                     return false;
                 }
                 WriteOglDriverValues(sub, target64, target32);
@@ -452,28 +452,28 @@ public static class CompatManager {
             error = "NEED_ADMIN";
             return false;
         } catch (Exception ex) {
-            error = "写入 OpenGL 注册表失败: " + ex.Message;
+            error = Lang.T("写入 OpenGL 注册表失败: ", "Failed to write OpenGL registry: ") + ex.Message;
             return false;
         }
     }
 
     public static string GetModeLabel(CompatMode mode) {
         switch (mode) {
-            case CompatMode.Auto: return "智能自动（DX9/DX8/DX7 自动适配）";
-            case CompatMode.DxvkDx9: return "仅 DXVK (DX9 -> Vulkan)";
-            case CompatMode.DxvkDx8: return "仅 DXVK (DX8 -> Vulkan)";
-            case CompatMode.CncDdraw: return "仅 cnc-ddraw (DX7 / DDraw)";
-            default: return "智能自动（DX9/DX8/DX7 自动适配）";
+            case CompatMode.Auto: return Lang.T("自动", "Auto");
+            case CompatMode.DxvkDx9: return "DXVK DX9";
+            case CompatMode.DxvkDx8: return "DXVK DX8";
+            case CompatMode.CncDdraw: return "cnc-ddraw DX7";
+            default: return Lang.T("自动", "Auto");
         }
     }
 
     public static string GetModeShortLabel(CompatMode mode) {
         switch (mode) {
-            case CompatMode.Auto: return "智能自动";
+            case CompatMode.Auto: return Lang.T("自动", "Auto");
             case CompatMode.DxvkDx9: return "DXVK DX9";
             case CompatMode.DxvkDx8: return "DXVK DX8";
             case CompatMode.CncDdraw: return "cnc-ddraw DX7";
-            default: return "智能自动";
+            default: return Lang.T("自动", "Auto");
         }
     }
 
@@ -487,7 +487,7 @@ public static class CompatManager {
         if (hasDxvk && hasDdraw) return "DXVK 3.2.1 / cnc-ddraw 7.1";
         if (hasDxvk) return "DXVK 3.2.1";
         if (hasDdraw) return "cnc-ddraw 7.1";
-        return "未安装加速包";
+        return Lang.T("未安装", "Not installed");
     }
 
     public static bool HasDxvkPack() {
@@ -548,11 +548,11 @@ public static class CompatManager {
         error = null;
         OpenGlEngineState st = ReadOpenGlState();
         if (string.IsNullOrEmpty(st.AdapterKeyPath)) {
-            error = "未找到 Adreno 740 显示驱动注册表项。";
+            error = Lang.T("未找到 Adreno 740 驱动", "Adreno 740 driver not found");
             return false;
         }
         if (useNativeFreedreno && !st.HasNativeFreedreno64) {
-            error = "尚未安装原生 Freedreno OpenGL 驱动文件（System32\\" + NativeOgl64Name + "）。";
+            error = Lang.T("未安装 Freedreno 驱动文件 (System32\\" + NativeOgl64Name + ")", "Freedreno driver file not found (System32\\" + NativeOgl64Name + ")");
             return false;
         }
         if (st.HasDispatcher) {
@@ -665,19 +665,19 @@ public static class CompatManager {
     public static bool Deploy(GameCompatEntry entry, out string message) {
         message = "";
         if (entry == null || string.IsNullOrEmpty(entry.ExePath) || !File.Exists(entry.ExePath)) {
-            message = "找不到游戏主程序，请检查文件是否已移动或删除。";
+            message = Lang.T("找不到游戏主程序", "Game executable not found");
             return false;
         }
         string dir = entry.GameDir;
         if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) {
-            message = "游戏目录不存在。";
+            message = Lang.T("游戏目录不存在", "Game folder not found");
             return false;
         }
 
         var fileMap = new List<KeyValuePair<string, string>>();
         if (entry.Mode == CompatMode.Auto) {
             if (entry.Arch == PeArch.Arm64) {
-                message = "原生 ARM64 程序已走系统原生硬件加速，无需部署老游戏 DX 转译 DLL。";
+                message = Lang.T("原生 ARM64 无需兼容层", "Native ARM64 needs no compatibility layer");
                 return false;
             }
             string sub = (entry.Arch == PeArch.X64) ? "x64" : "x32";
@@ -694,25 +694,25 @@ public static class CompatManager {
                 if (File.Exists(ddrawIni)) fileMap.Add(new KeyValuePair<string, string>(ddrawIni, "ddraw.ini"));
             }
             if (fileMap.Count == 0) {
-                message = "未找到加速包文件（" + CompatRoot + "），请先更新驱动加速包。";
+                message = Lang.T("未找到加速包 (", "Compat pack not found (") + CompatRoot + ")";
                 return false;
             }
         } else if (entry.Mode == CompatMode.CncDdraw) {
             if (entry.Arch == PeArch.X64 || entry.Arch == PeArch.Arm64) {
-                message = "cnc-ddraw 仅支持 32 位 (x86) 老游戏；当前程序为 64 位。";
+                message = Lang.T("cnc-ddraw 仅支持 32 位 (x86)", "cnc-ddraw supports 32-bit (x86) only");
                 return false;
             }
             string srcDll = Path.Combine(CompatRoot, @"cnc-ddraw\ddraw.dll");
             string srcIni = Path.Combine(CompatRoot, @"cnc-ddraw\ddraw.ini");
             if (!File.Exists(srcDll)) {
-                message = "未找到加速包文件：" + srcDll;
+                message = Lang.T("未找到文件: ", "File not found: ") + srcDll;
                 return false;
             }
             fileMap.Add(new KeyValuePair<string, string>(srcDll, "ddraw.dll"));
             if (File.Exists(srcIni)) fileMap.Add(new KeyValuePair<string, string>(srcIni, "ddraw.ini"));
         } else {
             if (entry.Arch == PeArch.Arm64) {
-                message = "原生 ARM64 程序通常使用 DX11/12/Vulkan，不支持部署 x86/x64 DXVK DLL。";
+                message = Lang.T("原生 ARM64 不支持部署 DXVK DLL", "Native ARM64 does not support DXVK DLLs");
                 return false;
             }
             string sub = (entry.Arch == PeArch.X64) ? "x64" : "x32";
@@ -720,13 +720,13 @@ public static class CompatManager {
             string d3d8 = Path.Combine(CompatRoot, @"dxvk\" + sub + @"\d3d8.dll");
             string conf = Path.Combine(CompatRoot, @"dxvk\dxvk.conf");
             if (!File.Exists(d3d9)) {
-                message = "未找到 DXVK 加速包文件：" + d3d9;
+                message = Lang.T("未找到文件: ", "File not found: ") + d3d9;
                 return false;
             }
             fileMap.Add(new KeyValuePair<string, string>(d3d9, "d3d9.dll"));
             if (entry.Mode == CompatMode.DxvkDx8) {
                 if (!File.Exists(d3d8)) {
-                    message = "未找到 DXVK DX8 文件：" + d3d8;
+                    message = Lang.T("未找到文件: ", "File not found: ") + d3d8;
                     return false;
                 }
                 fileMap.Add(new KeyValuePair<string, string>(d3d8, "d3d8.dll"));
@@ -743,7 +743,7 @@ public static class CompatManager {
                 string dstName = fileMap[i].Value;
                 string dstPath = Path.Combine(dir, dstName);
                 string bakPath = dstPath + OrigSuffix;
-                if (File.Exists(bakPath)) throw new IOException("已有未还原的备份 " + bakPath);
+                if (File.Exists(bakPath)) throw new IOException(Lang.T("已有未还原的备份 ", "Existing backup: ") + bakPath);
                 if (File.Exists(dstPath)) File.Move(dstPath, bakPath);
                 deployed.Add(dstName);
                 File.Copy(src, dstPath, false);
@@ -759,16 +759,16 @@ public static class CompatManager {
             WriteTag(Path.Combine(dir, TagFileName), tag.ToString());
             entry.Enabled = true;
             entry.DeployedVersion = ver;
-            message = string.Format("已为 {0} 启用 {1}（重启游戏生效）", entry.DisplayName, GetModeShortLabel(entry.Mode));
+            message = "";
             return true;
         } catch (IOException ioEx) {
-            message = "部署失败（游戏可能正在运行，请先关闭游戏后重试）: " + ioEx.Message;
+            message = Lang.T("部署失败（请先关闭游戏）: ", "Deploy failed (close game first): ") + ioEx.Message;
             return false;
         } catch (UnauthorizedAccessException) {
-            message = "游戏目录无写入权限（如在 Program Files 下），请以管理员权限运行或移出受保护目录。";
+            message = Lang.T("目录无写入权限", "No write permission for game folder");
             return false;
         } catch (Exception ex) {
-            message = "部署失败: " + ex.Message;
+            message = Lang.T("部署失败: ", "Deploy failed: ") + ex.Message;
             return false;
         } finally {
             if (!entry.Enabled && deployed.Count > 0) {
@@ -776,7 +776,7 @@ public static class CompatManager {
                     WriteTag(Path.Combine(dir, TagFileName), "file=" + string.Join("\r\nfile=", deployed));
                     if (!Restore(entry, out string recovery)) message += " " + recovery;
                 } catch (Exception ex) {
-                    message += " 请检查游戏目录中的备份 " + ex.Message;
+                    message += " " + ex.Message;
                 }
             }
         }
@@ -798,13 +798,11 @@ public static class CompatManager {
         string dir = entry.GameDir;
         if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) {
             entry.Enabled = false;
-            message = "目录不存在，已标记为停用。";
             return true;
         }
         string tagPath = Path.Combine(dir, TagFileName);
         if (!File.Exists(tagPath)) {
             entry.Enabled = false;
-            message = "未发现已部署的加速文件，已处于默认状态。";
             return true;
         }
         try {
@@ -816,7 +814,7 @@ public static class CompatManager {
                 if (!line.StartsWith("file=", StringComparison.OrdinalIgnoreCase)) continue;
                 string name = line.Substring(5).Trim().ToLowerInvariant();
                 if (name is not ("d3d8.dll" or "d3d9.dll" or "ddraw.dll" or "ddraw.ini" or "dxvk.conf"))
-                    throw new InvalidDataException("无法识别加速文件 " + name);
+                    throw new InvalidDataException(Lang.T("无法识别文件 ", "Unknown file: ") + name);
                 pending.Add(name);
             }
             foreach (string name in new List<string>(pending)) {
@@ -836,13 +834,12 @@ public static class CompatManager {
             }
             File.Delete(tagPath);
             entry.Enabled = false;
-            message = string.Format("已停用并完整还原 {0} 的游戏目录。", entry.DisplayName);
             return true;
         } catch (IOException ioEx) {
-            message = "还原失败（游戏可能仍在运行，请先关闭游戏）: " + ioEx.Message;
+            message = Lang.T("还原失败（请先关闭游戏）: ", "Restore failed (close game first): ") + ioEx.Message;
             return false;
         } catch (Exception ex) {
-            message = "还原失败: " + ex.Message;
+            message = Lang.T("还原失败: ", "Restore failed: ") + ex.Message;
             return false;
         }
     }
@@ -925,14 +922,14 @@ public static class CompatManager {
                 string liveApi = TelemetryBackend.DetectLiveApiForPid(p.Id, "");
                 bool liveOldDx = (liveApi == "DX9" || liveApi == "DX9(VK)" || liveApi == "DX8" || liveApi == "DX7");
                 string liveDxName = "";
-                if (liveApi == "DX8") liveDxName = "DX8 (运行中，推荐加速)";
-                else if (liveApi == "DX9" || liveApi == "DX9(VK)") liveDxName = "DX9 (运行中，推荐加速)";
-                else if (liveApi == "DX7") liveDxName = "DX7 (运行中，推荐加速)";
-                else if (liveApi == "DX10") liveDxName = "DX10 (已走系统加速)";
-                else if (liveApi == "DX11") liveDxName = "DX11 (已走系统加速)";
-                else if (liveApi == "DX12") liveDxName = "DX12 (已走系统加速)";
-                else if (liveApi == "VULKAN") liveDxName = "Vulkan (已原生加速)";
-                else if (liveApi == "OGL" || liveApi == "OGL原生") liveDxName = liveApi + " (OpenGL)";
+                if (liveApi == "DX8") liveDxName = "DX8";
+                else if (liveApi == "DX9" || liveApi == "DX9(VK)") liveDxName = "DX9";
+                else if (liveApi == "DX7") liveDxName = "DX7";
+                else if (liveApi == "DX10") liveDxName = "DX10";
+                else if (liveApi == "DX11") liveDxName = "DX11";
+                else if (liveApi == "DX12") liveDxName = "DX12";
+                else if (liveApi == "VULKAN") liveDxName = "Vulkan";
+                else if (liveApi == "OGL" || liveApi == "OGL Native") liveDxName = liveApi;
 
                 if (IsBuiltInSystemApp(exePath, liveOldDx)) continue;
                 if (string.IsNullOrEmpty(title) && !liveOldDx) continue;

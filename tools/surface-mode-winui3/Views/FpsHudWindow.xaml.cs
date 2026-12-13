@@ -77,14 +77,14 @@ public sealed partial class FpsHudWindow : Window
             block.Text = text;
         }
         FrameLine.Visibility = c.ShowApi || c.ShowFps || c.ShowFrameStats ? Visibility.Visible : Visibility.Collapsed;
-        Label(Api, c.ShowApi, s?.Api ?? "空闲");
+        Label(Api, c.ShowApi, s?.Api ?? Lang.T("空闲", "IDLE"));
         Label(Fps, c.ShowFps, s?.Fps ?? "-- FPS", 16);
-        Label(Low, c.ShowFrameStats, s?.Low ?? "低帧 --");
+        Label(Low, c.ShowFrameStats, s?.Low ?? Lang.T("低帧 --", "1% --"));
         Label(Times, c.ShowGpuCpuMs, s?.Times ?? "GPU --   CPU --");
         var parts = new List<string>();
         if (c.ShowCpu) parts.Add(s?.Cpu ?? "CPU --");
-        if (c.ShowRam) parts.Add(s?.Ram ?? "内存 --");
-        if (c.ShowPower) parts.Add(s?.Battery ?? "电池 --");
+        if (c.ShowRam) parts.Add(s?.Ram ?? Lang.T("内存 --", "RAM --"));
+        if (c.ShowPower) parts.Add(s?.Battery ?? Lang.T("电池 --", "BAT --"));
         Label(SystemLine, parts.Count > 0, string.Join("    ", parts));
         Graph.Visibility = c.ShowGraph ? Visibility.Visible : Visibility.Collapsed;
         Graph.Height = 28 * zoom;

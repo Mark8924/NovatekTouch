@@ -13,7 +13,7 @@ internal static class Program
 
     internal static readonly string[] Pages = { "home", "audio", "graphics", "fps" };
     // A bounded message payload, never a command line from another process.
-    internal const int Flyout = 8, Hud = 16, Light = 32, Dark = 64;
+    internal const int Flyout = 8, Hud = 16, Light = 32, Dark = 64, LangZh = 128, LangEn = 256;
 
     static int ParseLaunch(string[] args)
     {
@@ -36,6 +36,11 @@ internal static class Program
                     if (theme == 0) return -1;
                     flags = (flags & ~(Dark | Light)) | theme;
                     break;
+                case "--lang" when ++i < args.Length:
+                    int lang = args[i].ToLowerInvariant() switch { "zh" => LangZh, "en" => LangEn, _ => 0 };
+                    if (lang == 0) return -1;
+                    flags = (flags & ~(LangZh | LangEn)) | lang;
+                    break;
                 default: return -1;
             }
         }
@@ -50,7 +55,7 @@ internal static class Program
         int request = ParseLaunch(args);
         if (request < 0)
         {
-            Console.Error.WriteLine("Invalid arguments. Use --show-page home|audio|graphics|fps, --show-flyout, --show-hud or --theme light|dark.");
+            Console.Error.WriteLine("Invalid arguments. Use --show-page home|audio|graphics|fps, --show-flyout, --show-hud, --theme light|dark or --lang zh|en.");
             return 2;
         }
 

@@ -4,68 +4,60 @@
  <ScrollViewer HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
   <Grid Padding="26,20,26,36">
    <StackPanel MaxWidth="1040" HorizontalAlignment="Stretch" Spacing="14">
-   <TextBlock Text="设备概览" Style="{ThemeResource TitleTextBlockStyle}"/>
-   <TextBlock x:Name="ErrorText" TextWrapping="Wrap" Foreground="{ThemeResource SystemFillColorCriticalBrush}"/>
+   <TextBlock x:Name="PageTitle" Style="{ThemeResource TitleTextBlockStyle}"/>
+   <TextBlock x:Name="ErrorText" TextWrapping="Wrap" Foreground="{ThemeResource SystemFillColorCriticalBrush}" Visibility="Collapsed"/>
    <Border Style="{StaticResource Card}">
     <StackPanel Spacing="10">
-     <TextBlock Text="显示与投屏" Style="{StaticResource Section}"/>
-     <TextBlock x:Name="DisplayInfo" Style="{StaticResource Note}"/>
+     <TextBlock x:Name="DisplaySection" Style="{StaticResource Section}"/>
      <Grid x:Name="Resolution"/>
      <Grid x:Name="RefreshRate"/>
-     <TextBlock Text="非 3:2 分辨率画面填充" FontWeight="SemiBold"/>
+     <TextBlock x:Name="ScalingHeader" FontWeight="SemiBold"/>
      <Grid x:Name="Scaling"/>
-     <TextBlock Text="外接显示器" FontWeight="SemiBold"/>
+     <TextBlock x:Name="OutputHeader" FontWeight="SemiBold"/>
      <Grid x:Name="Output"/>
     </StackPanel>
    </Border>
    <Border Style="{StaticResource Card}">
     <StackPanel Spacing="10">
-     <TextBlock Text="性能与温控" Style="{StaticResource Section}"/>
+     <TextBlock x:Name="PerfSection" Style="{StaticResource Section}"/>
      <TextBlock x:Name="LiveStats" FontSize="16" TextWrapping="Wrap"/>
      <Grid x:Name="Performance"/>
-     <TextBlock x:Name="PerfInfo" Style="{StaticResource Note}"/>
     </StackPanel>
    </Border>
    <Border Style="{StaticResource Card}">
     <StackPanel Spacing="10">
-     <TextBlock Text="触控与手写笔" Style="{StaticResource Section}"/>
-     <TextBlock x:Name="SurfaceInfo" Style="{StaticResource Note}"/>
-     <TextBlock x:Name="PenRateHint" TextWrapping="Wrap" Foreground="{ThemeResource SystemFillColorCautionBrush}" Visibility="Collapsed"/>
+     <TextBlock x:Name="TouchSection" Style="{StaticResource Section}"/>
      <Grid x:Name="Surface"/>
-     <ToggleSwitch x:Name="HighResponse" OnContent="触控高响应" OffContent="触控高响应"/>
-     <TextBlock x:Name="PenArea" FontWeight="SemiBold"/>
+     <ToggleSwitch x:Name="HighResponse"/>
+     <TextBlock x:Name="PenAreaHeader" FontWeight="SemiBold"/>
      <Grid x:Name="Area"/>
      <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
-      <ComboBox x:Name="Middle" Header="上侧键" MinHeight="40" HorizontalAlignment="Stretch"/>
-      <ComboBox x:Name="Lower" Grid.Column="1" Header="下侧键" MinHeight="40" HorizontalAlignment="Stretch"/>
+      <ComboBox x:Name="Middle" MinHeight="40" HorizontalAlignment="Stretch"/>
+      <ComboBox x:Name="Lower" Grid.Column="1" MinHeight="40" HorizontalAlignment="Stretch"/>
      </Grid>
      <StackPanel Orientation="Horizontal" Spacing="10">
-      <Button Content="配对焦点触控笔" Click="Pair"/>
-      <Button Content="Windows 笔设置" Click="PenSettings"/>
+      <Button x:Name="PairBtn" Click="Pair"/>
+      <Button x:Name="PenSettingsBtn" Click="PenSettings"/>
      </StackPanel>
     </StackPanel>
    </Border>
    <Border Style="{StaticResource Card}">
     <StackPanel Spacing="10">
-     <TextBlock Text="键盘与系统形态" Style="{StaticResource Section}"/>
-     <TextBlock x:Name="KeyboardInfo" Style="{StaticResource Note}"/>
+     <TextBlock x:Name="KeyboardSection" Style="{StaticResource Section}"/>
      <Grid x:Name="Backlight"/>
      <StackPanel Orientation="Horizontal" Spacing="8">
-      <Button Content="调暗 10%" Click="Dim"/>
-      <Button Content="调亮 10%" Click="Brighten"/>
-      <Button Content="切换形态" Click="TogglePosture"/>
-      <Button Content="修复桌面图标间距" Click="Repair"/>
+      <Button x:Name="DimBtn" Click="Dim"/>
+      <Button x:Name="BrightenBtn" Click="Brighten"/>
+      <Button x:Name="PostureBtn" Click="TogglePosture"/>
+      <Button x:Name="RepairBtn" Click="Repair"/>
      </StackPanel>
      <Grid x:Name="Posture"/>
     </StackPanel>
    </Border>
    <Border Style="{StaticResource Card}">
     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-     <StackPanel Spacing="6">
-      <TextBlock Text="OpenGL 引擎" Style="{StaticResource Section}"/>
-      <TextBlock x:Name="Engine" Style="{StaticResource Note}"/>
-     </StackPanel>
-     <Button Grid.Column="1" Content="管理图形加速" Click="Graphics"/>
+     <TextBlock x:Name="OglSection" Style="{StaticResource Section}" VerticalAlignment="Center"/>
+     <Button x:Name="GraphicsBtn" Grid.Column="1" Click="Graphics"/>
     </Grid>
    </Border>
    </StackPanel>

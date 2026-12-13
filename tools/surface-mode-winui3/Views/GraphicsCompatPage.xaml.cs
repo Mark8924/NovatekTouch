@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.Win32;
@@ -26,8 +27,34 @@ public sealed partial class GraphicsCompatPage : Page
         InitializeComponent();
         WindowedGameOpt.Toggled += ToggleWindowedGameOpt;
         app.DeviceChanged += UpdateDriver;
-        UpdateDriver();
+        app.SettingsChanged += ApplyLang;
+        ApplyLang();
         UpdateWindowedGameOpt();
+    }
+
+    void SetDriverStatus(string text)
+    {
+        DriverStatus.Text = text ?? "";
+        DriverStatus.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    void SetStatus(string text)
+    {
+        Status.Text = text ?? "";
+        Status.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    void ApplyLang()
+    {
+        PageTitle.Text = Lang.T("图形与加速", "Graphics");
+        OglSection.Text = Lang.T("OpenGL 引擎", "OpenGL Engine");
+        WindowedOptSection.Text = Lang.T("窗口化游戏优化", "Windowed Game Optimization");
+        AutomationProperties.SetName(WindowedGameOpt, WindowedOptSection.Text);
+        GameSection.Text = Lang.T("单游戏加速", "Per-Game Compatibility");
+        ScanBtn.Content = Lang.T("扫描运行中", "Scan Running");
+        BrowseBtn.Content = Lang.T("添加游戏", "Add Game");
+        SyncBtn.Content = Lang.T("更新全部", "Update All");
+        UpdateDriver();
         DrawGames();
     }
 
@@ -83,13 +110,10 @@ public sealed partial class GraphicsCompatPage : Page
         try
         {
             WriteWindowedGameOpt(WindowedGameOpt.IsOn);
-            WindowedOptNote.Text = WindowedGameOpt.IsOn
-                ? "已开启：旧版 Direct3D 10/11 游戏的传统拷贝交换链将自动升级为 Flip-Model 零拷贝呈现，重启游戏后生效。"
-                : "已关闭：恢复系统默认交换链策略，重启游戏后生效。";
         }
         catch (Exception ex)
         {
-            WindowedOptNote.Text = "设置失败 " + ex.Message;
+            SetDriverStatus(Lang.T("设置失败 ", "Failed: ") + ex.Message);
             UpdateWindowedGameOpt();
         }
     }
@@ -98,32 +122,14 @@ public sealed partial class GraphicsCompatPage : Page
     {
         var state = app.Device?.Graphics ?? CompatManager.ReadOpenGlState();
         bool found = !string.IsNullOrEmpty(state.AdapterKeyPath);
-        string activeName = state.IsNativeFreedrenoActive ? "原生 Freedreno" : "Zink 转译";
-        if (found && state.UsesDispatcher)
-        {
-            Engine.Text = $"{state.AdapterDesc}    {activeName}（免重启即时生效）\n" +
-                $"64 位    {state.EffectiveOgl64}\n32 位    {state.EffectiveOgl32}";
-            DriverNote.Text = "支持免重启即时切换：点击切换后，重新启动 OpenGL 游戏即可使用新引擎，无需重启平板。";
-        }
-        else if (found)
-        {
-            Engine.Text = $"{state.AdapterDesc}    {activeName}\n" +
-                $"64 位    {state.CurrentOgl64}\n32 位    {state.CurrentOgl32}";
-            DriverNote.Text = "当前为旧版驱动注册模式，切换后重启平板生效；升级 Adreno 740 v2.18.11+ 后支持免重启即时切换。";
-        }
-        else
-        {
-            Engine.Text = "未检测到 Adreno 740 驱动";
-        }
         bool nativeActive = found && state.IsNativeFreedrenoActive;
         Zink.IsEnabled = found && !driverBusy;
         Freedreno.IsEnabled = found && state.HasNativeFreedreno64 && !driverBusy;
-        Zink.Content = (!nativeActive && found ? "✓ " : "") + "Zink 转译 (默认)";
-        Freedreno.Content = (nativeActive ? "✓ " : "") + "原生 Freedreno (实验性)";
+        Zink.Content = (!nativeActive && found ? "✓ " : "") + "Zink";
+        Freedreno.Content = (nativeActive ? "✓ " : "") + "Freedreno";
         Style accent = Application.Current.Resources["AccentButtonStyle"] as Style;
         Zink.Style = (!nativeActive && found) ? accent : null;
         Freedreno.Style = nativeActive ? accent : null;
-        Pack.Text = CompatManager.GetCompatPackVersion();
     }
 
     void UseZink(object sender, RoutedEventArgs e) => Switch(false);
@@ -137,7 +143,7 @@ public sealed partial class GraphicsCompatPage : Page
         Freedreno.IsEnabled = false;
         Drivers.IsHitTestVisible = false;
         Drivers.Opacity = 0.6;
-        DriverStatus.Text = "正在切换 OpenGL 引擎";
+        SetDriverStatus(null);
         try
         {
             string error = await Task.Run(() => CompatManager.TrySetOpenGlEngine(native, out string err) ? null : err);
@@ -147,29 +153,13 @@ public sealed partial class GraphicsCompatPage : Page
                     FileName = Environment.ProcessPath, UseShellExecute = true, Verb = "runas",
                     Arguments = "--gfx-set-ogl " + (native ? "freedreno" : "zink")
                 });
-                if (process == null) throw new InvalidOperationException("无法启动管理员进程");
+                if (process == null) throw new InvalidOperationException(Lang.T("无法启动管理员进程", "Elevation failed"));
                 await process.WaitForExitAsync();
-                error = process.ExitCode == 0 ? null : $"切换失败（{process.ExitCode}）";
+                error = process.ExitCode == 0 ? null : Lang.T($"切换失败 ({process.ExitCode})", $"Switch failed ({process.ExitCode})");
             }
-            var after = CompatManager.ReadOpenGlState();
-            if (error != null)
-            {
-                DriverStatus.Text = error;
-            }
-            else if (after.UsesDispatcher)
-            {
-                DriverStatus.Text = native
-                    ? "已立即切换为「原生 Freedreno」，重新启动游戏即可生效（无需重启平板）"
-                    : "已立即切换为「Zink 转译 (默认)」，重新启动游戏即可生效（无需重启平板）";
-            }
-            else
-            {
-                DriverStatus.Text = native
-                    ? "已切换为「原生 Freedreno (实验性)」，重启平板后生效"
-                    : "已恢复为「Zink 转译 (默认)」，重启平板后生效";
-            }
+            SetDriverStatus(error);
         }
-        catch (Exception ex) { DriverStatus.Text = "未完成切换 " + ex.Message; }
+        catch (Exception ex) { SetDriverStatus(ex.Message); }
         finally
         {
             driverBusy = false;
@@ -183,7 +173,7 @@ public sealed partial class GraphicsCompatPage : Page
     async Task<bool> Confirm(string title, string message, string yes)
     {
         var dialog = new ContentDialog { Title = title, Content = message, PrimaryButtonText = yes,
-            CloseButtonText = "取消", XamlRoot = XamlRoot, RequestedTheme = ActualTheme };
+            CloseButtonText = Lang.T("取消", "Cancel"), XamlRoot = XamlRoot, RequestedTheme = ActualTheme };
         return await dialog.ShowAsync() == ContentDialogResult.Primary;
     }
 
@@ -194,7 +184,7 @@ public sealed partial class GraphicsCompatPage : Page
         Accelerator.IsHitTestVisible = false;
         Accelerator.Opacity = 0.7;
         try { await action(); }
-        catch (Exception ex) { Status.Text = ex.Message; }
+        catch (Exception ex) { SetStatus(ex.Message); }
         finally
         {
             accelBusy = false;
@@ -214,9 +204,9 @@ public sealed partial class GraphicsCompatPage : Page
     async void Scan(object sender, RoutedEventArgs e) => await Run(async () =>
     {
         Candidates.Children.Clear();
-        Status.Text = "正在识别图形接口";
+        SetStatus(null);
         var list = await Task.Run(CompatManager.ScanRunningProcesses);
-        Status.Text = list.Count == 0 ? "未找到正在运行的游戏，可手动添加。" : "选择要添加的程序，旧版 DirectX 游戏优先显示。";
+        if (list.Count == 0) SetStatus(Lang.T("未找到运行中的游戏", "No running games found"));
         foreach (var item in list)
         {
             var info = new StackPanel { Spacing = 4 };
@@ -225,7 +215,7 @@ public sealed partial class GraphicsCompatPage : Page
             header.Children.Add(new TextBlock { Text = item.ProcessName + "    " + item.Analysis.ArchLabel() });
             info.Children.Add(header);
             info.Children.Add(new TextBlock { Text = item.ExePath, TextWrapping = TextWrapping.Wrap });
-            if (item.Analysis.HasAntiCheat) info.Children.Add(Badge("检测到反作弊组件 " + item.Analysis.AntiCheatName, true));
+            if (item.Analysis.HasAntiCheat) info.Children.Add(Badge(Lang.T("反作弊 ", "Anti-Cheat: ") + item.Analysis.AntiCheatName, true));
             var button = new Button { Content = info, MinHeight = 44, HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Left };
             button.Click += async (_, _) => await Run(() => Add(item.ExePath, !item.LoadedOldDxLive, item.LiveApi));
@@ -246,17 +236,17 @@ public sealed partial class GraphicsCompatPage : Page
     {
         if (games.Exists(g => string.Equals(g.ExePath, file, StringComparison.OrdinalIgnoreCase)))
         {
-            Status.Text = "该游戏已在列表中";
+            SetStatus(Lang.T("已在列表中", "Already added"));
             return;
         }
         var a = await Task.Run(() => PeAnalyzer.Analyze(file));
-        if (a.Arch == PeArch.Arm64) { Status.Text = "原生 ARM64 应用无需兼容加速"; return; }
-        if (a.Arch == PeArch.Unknown) { Status.Text = "无法识别程序架构"; return; }
+        if (a.Arch == PeArch.Arm64) { SetStatus(Lang.T("原生 ARM64 无需兼容层", "Native ARM64 needs no compatibility layer")); return; }
+        if (a.Arch == PeArch.Unknown) { SetStatus(Lang.T("无法识别架构", "Unknown architecture")); return; }
         if (a.ImportsModernApi && !(a.ImportsD3d9 || a.ImportsD3d8 || a.ImportsDdraw) &&
-            !await Confirm("已支持现代图形接口", $"检测到 {a.ModernApiName}，通常无需额外加速。", "继续添加")) return;
+            !await Confirm(a.ModernApiName, Lang.T("继续添加？", "Add anyway?"), Lang.T("添加", "Add"))) return;
         if (a.HasAntiCheat)
         {
-            if (!await Confirm("反作弊提醒", $"检测到 {a.AntiCheatName}，第三方图形库可能导致游戏报错或账号受限。", "仅加入列表")) return;
+            if (!await Confirm(Lang.T("反作弊", "Anti-Cheat"), a.AntiCheatName, Lang.T("仅添加", "Add Only"))) return;
             automatic = false;
         }
         var game = new GameCompatEntry { ExePath = file, DisplayName = Path.GetFileNameWithoutExtension(file),
@@ -265,7 +255,7 @@ public sealed partial class GraphicsCompatPage : Page
         games.Add(game);
         Candidates.Children.Clear();
         if (automatic) await Deploy(game);
-        else Status.Text = "已添加，请关闭游戏后再启用加速";
+        else SetStatus(null);
         Save();
     }
 
@@ -274,10 +264,10 @@ public sealed partial class GraphicsCompatPage : Page
         var current = await Task.Run(() => PeAnalyzer.Analyze(game.ExePath));
         game.HasAntiCheat = current.HasAntiCheat || game.HasAntiCheat;
         if (current.HasAntiCheat) game.AntiCheatName = current.AntiCheatName;
-        if (game.HasAntiCheat && (batch || !await Confirm("反作弊提醒",
-            $"目录包含 {game.AntiCheatName}，第三方图形库可能导致游戏报错或账号受限。", "仍要启用"))) return false;
+        if (game.HasAntiCheat && (batch || !await Confirm(Lang.T("反作弊", "Anti-Cheat"),
+            game.AntiCheatName, Lang.T("启用", "Enable")))) return false;
         var result = await Task.Run(() => (Ok: CompatManager.Deploy(game, out string msg), Message: msg));
-        Status.Text = result.Message;
+        SetStatus(result.Ok ? null : result.Message);
         return result.Ok;
     }
 
@@ -289,7 +279,7 @@ public sealed partial class GraphicsCompatPage : Page
             if (!g.Enabled) continue;
             if (await Deploy(g, true)) count++; else skipped++;
         }
-        Status.Text = $"已更新 {count} 个游戏，跳过或失败 {skipped} 个";
+        SetStatus(Lang.T($"已更新 {count}，跳过 {skipped}", $"Updated {count}, skipped {skipped}"));
         Save();
     });
 
@@ -302,16 +292,15 @@ public sealed partial class GraphicsCompatPage : Page
     void DrawGames()
     {
         Games.Children.Clear();
-        if (games.Count == 0) Games.Children.Add(new TextBlock { Text = "尚未添加游戏" });
         foreach (var game in games)
         {
             var card = new StackPanel { Spacing = 8, Margin = new Thickness(0, 8, 0, 8) };
             card.Children.Add(new TextBlock { Text = $"{game.DisplayName}    {game.Arch}    {game.DetectedApi}",
                 TextWrapping = TextWrapping.Wrap, FontSize = 16 });
             card.Children.Add(new TextBlock { Text = game.ExePath, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
-            if (game.HasAntiCheat) card.Children.Add(Badge("反作弊组件    " + game.AntiCheatName, true));
+            if (game.HasAntiCheat) card.Children.Add(Badge(Lang.T("反作弊 ", "Anti-Cheat: ") + game.AntiCheatName, true));
             var mode = new ComboBox { MinHeight = 40, HorizontalAlignment = HorizontalAlignment.Stretch,
-                ItemsSource = new[] { "智能自动（免判断 DX7/8/9）", "DXVK DX9", "DXVK DX8", "cnc-ddraw DX7" },
+                ItemsSource = new[] { Lang.T("自动", "Auto"), "DXVK DX9", "DXVK DX8", "cnc-ddraw DX7" },
                 SelectedIndex = Array.IndexOf(Modes, game.Mode) };
             mode.SelectionChanged += async (_, _) => await Run(async () =>
             {
@@ -323,20 +312,20 @@ public sealed partial class GraphicsCompatPage : Page
             });
             card.Children.Add(mode);
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-            var toggle = new Button { Content = game.Enabled ? "还原关闭" : "启用加速" };
+            var toggle = new Button { Content = game.Enabled ? Lang.T("还原", "Restore") : Lang.T("启用", "Enable") };
             toggle.Click += async (_, _) => await Run(async () =>
             {
                 if (game.Enabled) Restore(game);
                 else await Deploy(game);
                 Save();
             });
-            var open = new Button { Content = "打开目录" };
+            var open = new Button { Content = Lang.T("目录", "Folder") };
             open.Click += async (_, _) => await Run(() =>
             {
                 if (Directory.Exists(game.GameDir)) Process.Start(new ProcessStartInfo(game.GameDir) { UseShellExecute = true });
                 return Task.CompletedTask;
             });
-            var remove = new Button { Content = "移除" };
+            var remove = new Button { Content = Lang.T("移除", "Remove") };
             remove.Click += async (_, _) => await Run(() =>
             {
                 if (!game.Enabled || Restore(game)) games.Remove(game);
@@ -354,7 +343,7 @@ public sealed partial class GraphicsCompatPage : Page
     bool Restore(GameCompatEntry game)
     {
         bool ok = CompatManager.Restore(game, out string message);
-        Status.Text = message;
+        SetStatus(ok ? null : message);
         return ok;
     }
 }

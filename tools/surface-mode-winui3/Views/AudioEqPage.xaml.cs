@@ -31,20 +31,22 @@ public sealed partial class AudioEqPage : Page
     long lastWrite;
     EqBand Selected => profile.Bands[Math.Max(0, Slot.SelectedIndex)];
 
+    static string[] PresetNames => Lang.IsZh ? new[] { "默认", "自定义" } : new[] { "Default", "Custom" };
+    static string[] FilterNames => Lang.IsZh
+        ? new[] { "直通", "峰值", "低架", "高架", "高通", "低通" }
+        : new[] { "Bypass", "Peaking", "Low Shelf", "High Shelf", "High Pass", "Low Pass" };
+
     public AudioEqPage()
     {
         InitializeComponent();
         if (!EqEngine.TryGetFromDriver(out profile, out string error))
         {
             profile = EqEngine.BuildPreset(0);
-            error ??= "无法读取驱动配置，当前为离线预览";
+            SetError(error ?? Lang.T("无法读取驱动配置", "Failed to read driver EQ"));
         }
-        Status.Text = error ?? "已连接 QcomAudio";
-        presets = new(Presets, ["默认", "自定义"], Pick, 2);
+        else SetError(null);
+        presets = new(Presets, PresetNames, Pick, 2);
         BuildBands();
-        Slot.ItemsSource = Enumerable.Range(1, 10).Select(i => $"第 {i} 段").ToArray();
-        Slot.SelectedIndex = 0;
-        Filter.ItemsSource = new[] { "直通", "峰值", "低架", "高架", "高通", "低通" };
         Slot.SelectionChanged += (_, _) => { if (!updating) Render(); };
         Filter.SelectionChanged += (_, _) => Change(() => Selected.Type = (EqFilterType)Filter.SelectedIndex);
         BandEnabled.Toggled += (_, _) => Change(() => Selected.Enabled = BandEnabled.IsOn);
@@ -78,8 +80,61 @@ public sealed partial class AudioEqPage : Page
         ReloadSaved();
         commit.Tick += (_, _) => Flush();
         poll.Tick += (_, _) => Poll();
+        App.Instance.SettingsChanged += ApplyLang;
         Loaded += (_, _) => { Poll(); poll.Start(); };
         Unloaded += (_, _) => { poll.Stop(); Flush(); };
+        ApplyLang();
+        Render();
+    }
+
+    void SetError(string err)
+    {
+        ErrorText.Text = err ?? "";
+        ErrorText.Visibility = string.IsNullOrEmpty(err) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    void ApplyLang()
+    {
+        updating = true;
+        PageTitle.Text = Lang.T("音频调音台", "Audio");
+        Bypass.OnContent = Lang.T("已旁路", "Bypassed");
+        Bypass.OffContent = Lang.T("旁路", "Bypass");
+        ResetBtn.Content = Lang.T("重置", "Reset");
+        presets.UpdateNames(PresetNames);
+        CurveSection.Text = Lang.T("频率响应", "Frequency Response");
+        EnhanceSection.Text = Lang.T("声音增强", "Enhancement");
+        Loud.OnContent = Loud.OffContent = Lang.T("ISO-226 动态等响", "ISO-226 Loudness");
+        Bass.OnContent = Bass.OffContent = Lang.T("虚拟低音", "Virtual Bass");
+        Wide.OnContent = Wide.OffContent = Lang.T("立体声拓宽", "Soundstage");
+        Limiter.OnContent = Limiter.OffContent = Lang.T("软限幅", "Soft Limiter");
+        AutoGain.OnContent = AutoGain.OffContent = Lang.T("自动前级增益", "Auto Pre-Gain");
+        AutomationProperties.SetName(LoudLevel, Lang.T("动态等响强度", "Loudness Level"));
+        AutomationProperties.SetName(BassLevel, Lang.T("虚拟低音强度", "Virtual Bass Level"));
+        AutomationProperties.SetName(WideLevel, Lang.T("拓宽强度", "Soundstage Level"));
+        AutomationProperties.SetName(Trim, Lang.T("高音衰减", "Tweeter Trim"));
+        AutomationProperties.SetName(PreGain, Lang.T("前级增益", "Pre-Gain"));
+        ParamSection.Text = Lang.T("参量滤波器", "Parametric EQ");
+        int slotIdx = Math.Max(0, Slot.SelectedIndex);
+        Slot.ItemsSource = Enumerable.Range(1, 10).Select(i => Lang.T($"第 {i} 段", $"Band {i}")).ToArray();
+        Slot.SelectedIndex = slotIdx;
+        Filter.ItemsSource = FilterNames;
+        Filter.SelectedIndex = (int)Selected.Type;
+        AutomationProperties.SetName(Slot, Lang.T("滤波器编号", "Band"));
+        AutomationProperties.SetName(Filter, Lang.T("类型", "Type"));
+        BandEnabled.OnContent = BandEnabled.OffContent = Lang.T("启用", "Enabled");
+        Frequency.Header = Lang.T("频率 (Hz)", "Frequency (Hz)");
+        Gain.Header = Lang.T("增益 (dB)", "Gain (dB)");
+        Quality.Header = Lang.T("Q 值", "Q");
+        CustomSection.Text = Lang.T("自定义预设", "Custom Presets");
+        Saved.PlaceholderText = Lang.T("选择预设", "Select Preset");
+        SaveBtn.Content = Lang.T("保存", "Save");
+        DeleteBtn.Content = Lang.T("删除", "Delete");
+        ImportBtn.Content = Lang.T("导入 APO", "Import APO");
+        ExportBtn.Content = Lang.T("导出 APO", "Export APO");
+        for (int i = 0; i < 10; i++)
+            AutomationProperties.SetName(sliders[i], Lang.T($"{Centers[i]} Hz 增益", $"{Centers[i]} Hz Gain"));
+        updating = false;
+        Poll();
         Render();
     }
 
@@ -95,7 +150,6 @@ public sealed partial class AudioEqPage : Page
             var slider = sliders[i] = new Slider { Orientation = Orientation.Vertical,
                 Minimum = -15, Maximum = 15, StepFrequency = 0.1, Height = 144, MinWidth = 32,
                 HorizontalAlignment = HorizontalAlignment.Center };
-            AutomationProperties.SetName(slider, $"{Centers[i]} Hz 增益");
             slider.ValueChanged += (_, e) => SetBand(index, e.NewValue);
             stack.Children.Add(values[i]);
             stack.Children.Add(slider);
@@ -109,7 +163,7 @@ public sealed partial class AudioEqPage : Page
     {
         if (!App.Instance.MainVisible) return;
         bool ok = EqEngine.TryGetLiveVolumeDb(out double v);
-        Volume.Text = "主音量   " + (!ok ? "--" : v <= -60 ? "静音" : $"{v:0.0} dB");
+        Volume.Text = !ok ? "--" : v <= -60 ? Lang.T("静音", "Muted") : $"{v:0.0} dB";
         if (ok && Math.Abs(v - volume) >= 0.15) { volume = v; Draw(); }
     }
 
@@ -138,13 +192,13 @@ public sealed partial class AudioEqPage : Page
         if (EqEngine.TryResetInDriver(out EqProfile drvDef, out string err))
         {
             profile = drvDef;
+            SetError(null);
             Render();
-            Status.Text = "已恢复官方默认配置";
         }
         else
         {
             Apply(EqEngine.BuildPreset(0));
-            if (!string.IsNullOrEmpty(err)) Status.Text = err;
+            SetError(err);
         }
     }
 
@@ -175,7 +229,7 @@ public sealed partial class AudioEqPage : Page
         edit();
         profile.Active = true;
         profile.PresetId = 255;
-        profile.Name = "自定义";
+        profile.Name = Lang.T("自定义", "Custom");
         Saved.SelectedIndex = -1;
         Render();
         if (Environment.TickCount64 - lastWrite >= 25) Write(false);
@@ -194,8 +248,7 @@ public sealed partial class AudioEqPage : Page
     void Write(bool persist)
     {
         lastWrite = Environment.TickCount64;
-        Status.Text = EqEngine.TrySetToDriver(profile, persist, out string error)
-            ? persist ? "已应用并保存" : "已实时应用" : error;
+        SetError(EqEngine.TrySetToDriver(profile, persist, out string error) ? null : error);
     }
 
     void Render()
@@ -213,10 +266,10 @@ public sealed partial class AudioEqPage : Page
         Limiter.IsOn = p.SoftLimiter;
         AutoGain.IsOn = p.AutoPreGain;
         Trim.Value = p.TweeterTrimDb;
-        TrimLabel.Text = $"高音单元衰减   {p.TweeterTrimDb} dB";
+        TrimLabel.Text = Lang.T($"高音衰减   {p.TweeterTrimDb} dB", $"Tweeter Trim   {p.TweeterTrimDb} dB");
         PreGain.IsEnabled = !p.AutoPreGain;
         PreGain.Value = EqEngine.ComputeEffectivePreGainDb(p);
-        GainLabel.Text = $"前级增益   {PreGain.Value:0.0} dB";
+        GainLabel.Text = Lang.T($"前级增益   {PreGain.Value:0.0} dB", $"Pre-Gain   {PreGain.Value:0.0} dB");
         Filter.SelectedIndex = (int)Selected.Type;
         BandEnabled.IsOn = Selected.Enabled;
         Frequency.Value = Selected.FreqHz;
@@ -228,8 +281,6 @@ public sealed partial class AudioEqPage : Page
             sliders[i].Value = BandGain(i);
             values[i].Text = sliders[i].Value.ToString("+0.0;-0.0;0.0");
         }
-        Description.Text = Graphic ? (p.LoudnessEnabled && p.Active ? "十段均衡器    曲线包含实时等响补偿" : "十段均衡器") :
-            "滑块显示各频点的静态响应，调整时将转换为十段自定义均衡。可在下方直接编辑原始滤波器。";
         updating = false;
         Draw();
     }
@@ -278,9 +329,10 @@ public sealed partial class AudioEqPage : Page
 
     async void SavePreset(object sender, RoutedEventArgs e)
     {
-        var input = new TextBox { Text = $"我的调音 {saved.Count + 1}", MaxLength = 64 };
+        var input = new TextBox { Text = Lang.T($"预设 {saved.Count + 1}", $"Preset {saved.Count + 1}"), MaxLength = 64 };
         var dialog = new ContentDialog { XamlRoot = XamlRoot, RequestedTheme = ActualTheme,
-            Title = "保存预设", Content = input, PrimaryButtonText = "保存", CloseButtonText = "取消" };
+            Title = Lang.T("保存预设", "Save Preset"), Content = input,
+            PrimaryButtonText = Lang.T("保存", "Save"), CloseButtonText = Lang.T("取消", "Cancel") };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
         string name = input.Text.Trim().Replace('|', '-');
         if (name.Length == 0) return;
@@ -314,7 +366,7 @@ public sealed partial class AudioEqPage : Page
             if (file != null) Apply(EqEngine.ImportEqualizerApo(await File.ReadAllTextAsync(file.Path),
                 Path.GetFileNameWithoutExtension(file.Name)));
         }
-        catch (Exception ex) { Status.Text = "导入失败 " + ex.Message; }
+        catch (Exception ex) { SetError(Lang.T("导入失败 ", "Import failed: ") + ex.Message); }
     }
 
     async void Export(object sender, RoutedEventArgs e)
@@ -327,6 +379,6 @@ public sealed partial class AudioEqPage : Page
             var file = await picker.PickSaveFileAsync();
             if (file != null) await File.WriteAllTextAsync(file.Path, EqEngine.ExportEqualizerApo(profile), Encoding.UTF8);
         }
-        catch (Exception ex) { Status.Text = "导出失败 " + ex.Message; }
+        catch (Exception ex) { SetError(Lang.T("导出失败 ", "Export failed: ") + ex.Message); }
     }
 }

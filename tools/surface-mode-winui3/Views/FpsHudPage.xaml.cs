@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 
 namespace ShengControlCenter;
@@ -13,18 +14,33 @@ public sealed partial class FpsHudPage : Page
         new HudOptions(Master, Metrics, false);
         Alpha.Value = app.Config.Opacity;
         Zoom.Value = app.Config.Scale;
-        Labels();
+        ApplyLang();
         Alpha.ValueChanged += (_, _) => Save();
         Zoom.ValueChanged += (_, _) => Save();
         app.StatsChanged += Preview;
-        app.SettingsChanged += Preview;
+        app.SettingsChanged += OnSettingsChanged;
         Loaded += (_, _) => Preview();
+    }
+
+    void OnSettingsChanged()
+    {
+        ApplyLang();
+        Preview();
+    }
+
+    void ApplyLang()
+    {
+        PageTitle.Text = Lang.T("性能浮窗", "FPS HUD");
+        ShowHudSection.Text = Lang.T("显示浮窗", "Show Overlay");
+        AutomationProperties.SetName(Master, ShowHudSection.Text);
+        PreviewSection.Text = Lang.T("预览", "Preview");
+        Labels();
     }
 
     void Labels()
     {
-        Alpha.Header = $"不透明度   {Alpha.Value:0}%";
-        Zoom.Header = $"大小   {Zoom.Value:0}%";
+        Alpha.Header = Lang.T($"不透明度   {Alpha.Value:0}%", $"Opacity   {Alpha.Value:0}%");
+        Zoom.Header = Lang.T($"大小   {Zoom.Value:0}%", $"Scale   {Zoom.Value:0}%");
     }
 
     void Save()
@@ -39,7 +55,6 @@ public sealed partial class FpsHudPage : Page
     {
         if (!IsLoaded || app.Stats is not { } s) return;
         var c = app.Config;
-        Target.Text = s.App;
         Frames.Text = string.Join("    ", new[] { c.ShowApi ? s.Api : "", c.ShowFps ? s.Fps : "",
             c.ShowFrameStats ? s.Low : "" }).Trim();
         Frames.Visibility = Frames.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;

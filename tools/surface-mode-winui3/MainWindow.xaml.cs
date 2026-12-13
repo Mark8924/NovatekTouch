@@ -1,5 +1,6 @@
 using System;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Windows.Graphics;
 
@@ -38,6 +39,20 @@ public sealed partial class MainWindow : Window
         bool dark = App.Instance.Config.IsDark;
         Root.RequestedTheme = App.Instance.Theme;
         ThemeIcon.Glyph = dark ? "\uE706" : "\uE708";
+        string title = Lang.T("小米平板 6S Pro 控制中心", "Xiaomi Pad 6S Pro Control Center");
+        Title = title;
+        TitleText.Text = title;
+        NavHome.Content = Lang.T("设备概览", "Overview");
+        NavAudio.Content = Lang.T("音频调音台", "Audio");
+        NavGraphics.Content = Lang.T("图形与加速", "Graphics");
+        NavFps.Content = Lang.T("性能浮窗", "FPS HUD");
+        LangBtn.Content = Lang.IsZh ? "EN" : "中";
+        string langTip = Lang.T("Switch to English", "切换为中文");
+        AutomationProperties.SetName(LangBtn, langTip);
+        ToolTipService.SetToolTip(LangBtn, langTip);
+        string themeTip = Lang.T("切换主题", "Toggle Theme");
+        AutomationProperties.SetName(ThemeBtn, themeTip);
+        ToolTipService.SetToolTip(ThemeBtn, themeTip);
         var tb = AppWindow.TitleBar;
         tb.ButtonForegroundColor = dark ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black;
         tb.ButtonHoverForegroundColor = dark ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black;
@@ -49,6 +64,7 @@ public sealed partial class MainWindow : Window
     }
 
     void ChangeTheme(object sender, RoutedEventArgs args) => App.Instance.ToggleTheme();
+    void ChangeLang(object sender, RoutedEventArgs args) => App.Instance.ToggleLanguage();
 
     internal void ShowPage(int page)
     {

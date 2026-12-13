@@ -55,7 +55,7 @@ public class EqProfile {
     public EqBand[] Bands;
 
     public EqProfile() {
-        Name = "默认";
+        Name = Lang.T("默认", "Default");
         PresetId = 0;
         Active = true;
         TweeterTrimDb = 0;
@@ -426,14 +426,14 @@ public static class EqEngine {
         err = null;
         IntPtr h = CreateFile(@"\\.\WinShengAudioEq", GenericRead | GenericWrite, FileShareReadWrite, IntPtr.Zero, OpenExisting, 0U, IntPtr.Zero);
         if (h == IntPtr.Zero || h == new IntPtr(-1)) {
-            err = "未检测到 QcomAudio v2.3.9+ 实时调音接口（code=" + Marshal.GetLastWin32Error() + "）";
+            err = Lang.T("未检测到 QcomAudio 驱动 (code=", "QcomAudio driver not found (code=") + Marshal.GetLastWin32Error() + ")";
             return false;
         }
         try {
             byte[] outBuf = new byte[BlobSize];
             int ret = 0;
             if (!DeviceIoControl(h, IoctlGetEq, null, 0, outBuf, outBuf.Length, out ret, IntPtr.Zero) || ret < BlobSize) {
-                err = "读取驱动 EQ 配置失败（code=" + Marshal.GetLastWin32Error() + "）";
+                err = Lang.T("读取 EQ 失败 (code=", "Failed to read EQ (code=") + Marshal.GetLastWin32Error() + ")";
                 return false;
             }
             profile = DeserializeBlob(outBuf);
@@ -448,14 +448,14 @@ public static class EqEngine {
         byte[] inBuf = SerializeBlob(profile, persist);
         IntPtr h = CreateFile(@"\\.\WinShengAudioEq", GenericRead | GenericWrite, FileShareReadWrite, IntPtr.Zero, OpenExisting, 0U, IntPtr.Zero);
         if (h == IntPtr.Zero || h == new IntPtr(-1)) {
-            err = "未检测到 QcomAudio v2.3.9+ 实时调音接口（请先升级驱动）";
+            err = Lang.T("未检测到 QcomAudio 驱动", "QcomAudio driver not found");
             return false;
         }
         try {
             byte[] outBuf = new byte[BlobSize];
             int ret = 0;
             if (!DeviceIoControl(h, IoctlSetEq, inBuf, inBuf.Length, outBuf, outBuf.Length, out ret, IntPtr.Zero)) {
-                err = "应用 EQ 失败（code=" + Marshal.GetLastWin32Error() + "）";
+                err = Lang.T("应用 EQ 失败 (code=", "Failed to apply EQ (code=") + Marshal.GetLastWin32Error() + ")";
                 return false;
             }
             return true;
@@ -469,14 +469,14 @@ public static class EqEngine {
         err = null;
         IntPtr h = CreateFile(@"\\.\WinShengAudioEq", GenericRead | GenericWrite, FileShareReadWrite, IntPtr.Zero, OpenExisting, 0U, IntPtr.Zero);
         if (h == IntPtr.Zero || h == new IntPtr(-1)) {
-            err = "未检测到 QcomAudio 实时调音接口（code=" + Marshal.GetLastWin32Error() + "）";
+            err = Lang.T("未检测到 QcomAudio 驱动 (code=", "QcomAudio driver not found (code=") + Marshal.GetLastWin32Error() + ")";
             return false;
         }
         try {
             byte[] outBuf = new byte[BlobSize];
             int ret = 0;
             if (!DeviceIoControl(h, IoctlResetEq, null, 0, outBuf, outBuf.Length, out ret, IntPtr.Zero) || ret < BlobSize) {
-                err = "重置驱动默认 EQ 失败（code=" + Marshal.GetLastWin32Error() + "）";
+                err = Lang.T("重置 EQ 失败 (code=", "Failed to reset EQ (code=") + Marshal.GetLastWin32Error() + ")";
                 return false;
             }
             profile = DeserializeBlob(outBuf);
@@ -487,7 +487,7 @@ public static class EqEngine {
     }
 
     public static string GetPresetNameById(uint id) {
-        return id == 0U ? "默认" : "自定义";
+        return id == 0U ? Lang.T("默认", "Default") : Lang.T("自定义", "Custom");
     }
 
     public static EqProfile BuildPreset(uint id) {
@@ -520,7 +520,7 @@ public static class EqEngine {
     public static EqProfile ImportEqualizerApo(string text, string name) {
         var p = BuildPreset(0);
         p.PresetId = 255;
-        p.Name = string.IsNullOrEmpty(name) ? "导入配置" : name;
+        p.Name = string.IsNullOrEmpty(name) ? Lang.T("导入配置", "Imported") : name;
         p.Active = true;
         for (int i = 0; i < 10; i++) {
             p.Bands[i] = new EqBand(EqFilterType.Peaking, false, 1000, 0, 1.0);
@@ -659,7 +659,7 @@ public static class EqEngine {
         var sb = new StringBuilder();
         sb.AppendLine("# WinSheng Custom Speaker EQ Presets");
         foreach (EqProfile p in list) {
-            string safeName = (p.Name ?? "自定义").Replace("|", "-").Replace("\r", "").Replace("\n", "");
+            string safeName = (p.Name ?? Lang.T("自定义", "Custom")).Replace("|", "-").Replace("\r", "").Replace("\n", "");
             sb.Append(safeName).Append('|')
               .Append(p.Active ? "1" : "0").Append('|')
               .Append(p.TweeterTrimDb.ToString(CultureInfo.InvariantCulture)).Append('|')

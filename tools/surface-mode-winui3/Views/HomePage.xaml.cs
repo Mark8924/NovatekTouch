@@ -11,6 +11,10 @@ public sealed partial class HomePage : Page
     readonly Pills area, light, posture;
     bool updating;
 
+    static string[] PostureLabels => Lang.IsZh
+        ? new[] { "跟随键盘", "锁定桌面", "锁定平板" }
+        : new[] { "Auto", "Desktop", "Tablet" };
+
     public HomePage()
     {
         InitializeComponent();
@@ -19,10 +23,9 @@ public sealed partial class HomePage : Page
             app.Change(_ => { HardwareBackend.SaveAreaPct(HardwareBackend.AreaPresets[i]); return null; }));
         light = new(Backlight, HardwareBackend.BacklightPresets.Select(p => p + "%").ToArray(),
             i => SetLight(HardwareBackend.BacklightPresets[i]));
-        posture = new(Posture, ["跟随键盘", "锁定桌面", "锁定平板"], i => app.Change(h => h.SetPosture(i)));
+        posture = new(Posture, PostureLabels, i => app.Change(h => h.SetPosture(i)));
         foreach (var box in new[] { Middle, Lower })
         {
-            box.ItemsSource = Enumerable.Range(0, 4).Select(HardwareBackend.PenActionLabel).ToArray();
             box.SelectionChanged += (_, _) =>
             {
                 if (!updating && box.SelectedIndex >= 0)
@@ -41,8 +44,43 @@ public sealed partial class HomePage : Page
         };
         app.DeviceChanged += Update;
         app.StatsChanged += ReadStats;
+        app.SettingsChanged += ApplyLang;
+        ApplyLang();
         Update();
         ReadStats();
+    }
+
+    void ApplyLang()
+    {
+        updating = true;
+        PageTitle.Text = Lang.T("设备概览", "Overview");
+        DisplaySection.Text = Lang.T("显示", "Display");
+        ScalingHeader.Text = Lang.T("画面填充", "Scaling");
+        OutputHeader.Text = Lang.T("外接显示器", "External Display");
+        PerfSection.Text = Lang.T("性能", "Performance");
+        TouchSection.Text = Lang.T("触控与手写笔", "Touch & Pen");
+        HighResponse.OnContent = HighResponse.OffContent = Lang.T("触控高响应", "High-Response Touch");
+        PenAreaHeader.Text = Lang.T("有效区域", "Active Area");
+        Middle.Header = Lang.T("上侧键", "Upper Button");
+        Lower.Header = Lang.T("下侧键", "Lower Button");
+        int midIdx = app.Device?.Middle ?? Middle.SelectedIndex;
+        int lowIdx = app.Device?.Lower ?? Lower.SelectedIndex;
+        var penLabels = Enumerable.Range(0, 4).Select(HardwareBackend.PenActionLabel).ToArray();
+        Middle.ItemsSource = penLabels;
+        Lower.ItemsSource = penLabels;
+        if (midIdx >= 0) Middle.SelectedIndex = midIdx;
+        if (lowIdx >= 0) Lower.SelectedIndex = lowIdx;
+        PairBtn.Content = Lang.T("配对触控笔", "Pair Pen");
+        PenSettingsBtn.Content = Lang.T("笔设置", "Pen Settings");
+        KeyboardSection.Text = Lang.T("键盘与形态", "Keyboard & Posture");
+        DimBtn.Content = Lang.T("调暗 10%", "-10%");
+        BrightenBtn.Content = Lang.T("调亮 10%", "+10%");
+        PostureBtn.Content = Lang.T("切换形态", "Toggle Posture");
+        RepairBtn.Content = Lang.T("修复图标间距", "Fix Icon Spacing");
+        posture.UpdateNames(PostureLabels);
+        OglSection.Text = Lang.T("OpenGL 引擎", "OpenGL Engine");
+        GraphicsBtn.Content = Lang.T("管理", "Manage");
+        updating = false;
     }
 
     void ReadStats()
@@ -56,26 +94,12 @@ public sealed partial class HomePage : Page
         ErrorText.Visibility = ErrorText.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         if (app.Device is not { } d) return;
         updating = true;
-        string output = d.TopologyIndex < 0 ? "未知" : QuickSettings.Outputs[d.TopologyIndex];
-        string scale = d.StretchFill ? "拉伸铺满" : "保持比例";
-        DisplayInfo.Text = $"主屏 {d.Width} × {d.Height}    {d.Rate} Hz    {scale}    {output}";
-        PerfInfo.Text = d.PerfOnline ? "大核频率上限   " + new[] { "2.34 GHz", "2.73 GHz", "3.19 GHz" }[d.Tier]
-            : "等待 SM8550Perf 驱动，当前显示保存的设置";
-        SurfaceInfo.Text = d.Surface + "    以下设置仅在使用外接屏时生效";
-        bool penBlockedBy144 = d.Rate > 120 && d.TopologyIndex != 3;
-        PenRateHint.Text = "当前 144 Hz 下硬件不支持主动笔书写，使用手写笔请先切换至 120 Hz 或 60 Hz";
-        PenRateHint.Visibility = penBlockedBy144 ? Visibility.Visible : Visibility.Collapsed;
-        PenArea.Text = $"数位板有效区域   {d.Area}%";
         area.Select(Array.IndexOf(HardwareBackend.AreaPresets, d.Area));
         Middle.SelectedIndex = d.Middle;
         Lower.SelectedIndex = d.Lower;
         HighResponse.IsOn = d.HighResponse;
-        KeyboardInfo.Text = d.PostureName + (d.Attached ? "    键盘已连接" : "    键盘未连接") +
-            (d.Backlight >= 0 ? $"    背光 {d.Backlight}%" : "");
         light.Select(Array.IndexOf(HardwareBackend.BacklightPresets, d.Backlight));
         posture.Select(d.Posture);
-        Engine.Text = string.IsNullOrEmpty(d.Graphics.CurrentOgl64) ? "未检测到 Adreno 驱动" :
-            (d.Graphics.IsNativeFreedrenoActive ? "原生 Freedreno    " : "Zink 转译    ") + d.Graphics.EffectiveOgl64;
         updating = false;
     }
 

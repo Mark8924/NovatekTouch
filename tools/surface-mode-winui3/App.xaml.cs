@@ -37,7 +37,18 @@ public partial class App : Application
         initialRequest = request;
         InitializeComponent();
         Config.IsDark = false;
-        try { Config.IsDark = File.ReadAllText(settings).Trim().Equals("Theme=Dark", StringComparison.OrdinalIgnoreCase); }
+        Lang.SetZh(Lang.DetectSystemZh());
+        try
+        {
+            foreach (string raw in File.ReadAllLines(settings))
+            {
+                string line = raw.Trim();
+                if (line.Equals("Theme=Dark", StringComparison.OrdinalIgnoreCase)) Config.IsDark = true;
+                else if (line.Equals("Theme=Light", StringComparison.OrdinalIgnoreCase)) Config.IsDark = false;
+                else if (line.Equals("Lang=zh", StringComparison.OrdinalIgnoreCase)) Lang.SetZh(true);
+                else if (line.Equals("Lang=en", StringComparison.OrdinalIgnoreCase)) Lang.SetZh(false);
+            }
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
@@ -156,7 +167,15 @@ public partial class App : Application
         if ((flags & Program.Hud) != 0) Config.Enabled = true;
         bool theme = (flags & (Program.Light | Program.Dark)) != 0;
         if (theme) Config.IsDark = (flags & Program.Dark) != 0;
-        ApplySettings(theme);
+        bool lang = (flags & (Program.LangZh | Program.LangEn)) != 0;
+        if (lang) Lang.SetZh((flags & Program.LangZh) != 0);
+        ApplySettings(theme || lang);
+        if (lang)
+        {
+            tray?.UpdateTip();
+            Refresh();
+            Sample();
+        }
         int page = flags & 7;
         if (page is >= 1 and <= 4) Open(page - 1);
         if ((flags & Program.Flyout) != 0)
@@ -181,18 +200,27 @@ public partial class App : Application
         ApplySettings(true);
     }
 
-    internal void ApplySettings(bool saveTheme = false)
+    internal void ToggleLanguage()
     {
-        if (saveTheme)
+        Lang.SetZh(!Lang.IsZh);
+        tray?.UpdateTip();
+        ApplySettings(true);
+        Refresh();
+        Sample();
+    }
+
+    internal void ApplySettings(bool saveUi = false)
+    {
+        if (saveUi)
         {
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(settings));
-                File.WriteAllText(settings, "Theme=" + Theme);
+                File.WriteAllText(settings, $"Theme={Theme}\r\nLang={(Lang.IsZh ? "zh" : "en")}");
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                HardwareError = "无法保存主题 " + ex.Message;
+                HardwareError = Lang.T("无法保存设置 ", "Failed to save settings ") + ex.Message;
                 DeviceChanged?.Invoke();
             }
         }

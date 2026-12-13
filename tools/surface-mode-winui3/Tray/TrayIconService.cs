@@ -94,9 +94,16 @@ internal sealed class TrayIconService : IDisposable
         data = new NotifyData
         {
             Size = (uint)Marshal.SizeOf<NotifyData>(), Window = hwnd, Id = 1,
-            Flags = 7, Message = Callback, Icon = CreateTabletIcon(), Tip = "小米平板 6S Pro 控制中心"
+            Flags = 7, Message = Callback, Icon = CreateTabletIcon(),
+            Tip = Lang.T("小米平板 6S Pro 控制中心", "Xiaomi Pad 6S Pro Control Center")
         };
         if (!Shell_NotifyIconW(0, ref data)) dispatcher.TryEnqueue(() => launch(1));
+    }
+
+    internal void UpdateTip()
+    {
+        data.Tip = Lang.T("小米平板 6S Pro 控制中心", "Xiaomi Pad 6S Pro Control Center");
+        Shell_NotifyIconW(1, ref data);
     }
 
     nint ProcessMessage(nint hwnd, uint msg, nint w, nint l)
@@ -106,7 +113,7 @@ internal sealed class TrayIconService : IDisposable
             if (l == 0x202 || l == 0x205 || l == 0x400 || l == 0x401)
                 dispatcher.TryEnqueue(() => toggleFlyout());
         }
-        else if (msg == ActivateMessage && (long)w is > 0 and < 128)
+        else if (msg == ActivateMessage && (long)w is > 0 and < 512)
             dispatcher.TryEnqueue(() => launch((int)w));
         else if (msg == TaskbarCreated) Shell_NotifyIconW(0, ref data);
         else if (msg == 0x7e || msg == 0x2e0 || (msg == 0x1a && w == 0x2f))

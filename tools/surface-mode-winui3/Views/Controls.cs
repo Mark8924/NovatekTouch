@@ -13,6 +13,7 @@ internal sealed class Pills
 {
     readonly ToggleButton[] buttons;
     readonly FontIcon[] checks;
+    readonly TextBlock[] labels;
     int selected = -1;
 
     internal Pills(Grid row, string[] names, Action<int> choose, int columns = 0, bool spanFirst = false)
@@ -21,6 +22,7 @@ internal sealed class Pills
         row.ColumnSpacing = row.RowSpacing = 6;
         buttons = new ToggleButton[names.Length];
         checks = new FontIcon[names.Length];
+        labels = new TextBlock[names.Length];
         for (int i = 0; i < columns; i++) row.ColumnDefinitions.Add(new ColumnDefinition());
         int slot = 0;
         for (int i = 0; i < names.Length; i++)
@@ -30,8 +32,9 @@ internal sealed class Pills
             int index = i;
             var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
             checks[i] = new FontIcon { Glyph = "\uE73E", FontSize = 12, Visibility = Visibility.Collapsed };
+            labels[i] = new TextBlock { Text = names[i], FontSize = 13 };
             line.Children.Add(checks[i]);
-            line.Children.Add(new TextBlock { Text = names[i], FontSize = 13 });
+            line.Children.Add(labels[i]);
             var button = buttons[i] = new ToggleButton {
                 Content = line, MinHeight = 36, CornerRadius = new CornerRadius(4),
                 Padding = new Thickness(6, 4, 6, 4), HorizontalAlignment = HorizontalAlignment.Stretch
@@ -43,6 +46,15 @@ internal sealed class Pills
             if (span > 1) Grid.SetColumnSpan(button, span);
             row.Children.Add(button);
             slot += span;
+        }
+    }
+
+    internal void UpdateNames(string[] names)
+    {
+        for (int i = 0; i < buttons.Length && i < names.Length; i++)
+        {
+            labels[i].Text = names[i];
+            AutomationProperties.SetName(buttons[i], names[i]);
         }
     }
 
@@ -59,9 +71,19 @@ internal sealed class Pills
 
 internal sealed class QuickSettings : IDisposable
 {
-    internal static readonly string[] Outputs = { "仅平板", "复制", "扩展", "仅外接" };
-    internal static readonly string[] Tiers = { "静音低温", "均衡推荐", "性能释放" };
-    internal static readonly string[] Scalings = { "保持比例", "拉伸铺满（消除黑边）" };
+    internal static string[] Outputs => Lang.IsZh
+        ? new[] { "仅平板", "复制", "扩展", "仅外接" }
+        : new[] { "Tablet Only", "Duplicate", "Extend", "External Only" };
+    internal static string[] Tiers => Lang.IsZh
+        ? new[] { "静音", "均衡", "性能" }
+        : new[] { "Quiet", "Balanced", "Performance" };
+    internal static string[] Scalings => Lang.IsZh
+        ? new[] { "保持比例", "拉伸铺满" }
+        : new[] { "Aspect Fit", "Stretch" };
+    internal static string[] SurfaceNames => Lang.IsZh
+        ? new[] { "关闭", "触摸板", "数位板" }
+        : new[] { "Off", "Touchpad", "Pen Tablet" };
+
     readonly Pills modes, rates, scaling, topology, surfaces, tiers;
 
     internal QuickSettings(Grid display, Grid refresh, Grid scale, Grid output, Grid surface, Grid perf, bool compact)
@@ -74,16 +96,29 @@ internal sealed class QuickSettings : IDisposable
             i => app.Change(_ => HardwareBackend.SetDisplay(rate: i)));
         scaling = new(scale, Scalings, i => app.Change(_ => HardwareBackend.SetPanelStretchFill(i == 1)));
         topology = new(output, Outputs, i => app.Change(_ => HardwareBackend.SetDisplay(topology: i)));
-        surfaces = new(surface, ["关闭", "触摸板", "数位板"], i => app.Change(_ => {
+        surfaces = new(surface, SurfaceNames, i => app.Change(_ => {
             HardwareBackend.SaveMode(i);
             return null;
         }));
         tiers = new(perf, Tiers, i => app.Change(_ => HardwareBackend.SetTier(i)));
         app.DeviceChanged += Update;
+        app.SettingsChanged += ApplyLang;
         Update();
     }
 
-    public void Dispose() => App.Instance.DeviceChanged -= Update;
+    public void Dispose()
+    {
+        App.Instance.DeviceChanged -= Update;
+        App.Instance.SettingsChanged -= ApplyLang;
+    }
+
+    void ApplyLang()
+    {
+        scaling.UpdateNames(Scalings);
+        topology.UpdateNames(Outputs);
+        surfaces.UpdateNames(SurfaceNames);
+        tiers.UpdateNames(Tiers);
+    }
 
     void Update()
     {
@@ -101,13 +136,18 @@ internal sealed class HudOptions : IDisposable
 {
     readonly FpsHudConfig c = App.Instance.Config;
     readonly ToggleButton[] chips;
+    readonly Button resetBtn;
     readonly ToggleSwitch master;
     bool updating;
+
+    static string[] ChipNames(bool dark) => Lang.IsZh
+        ? new[] { "帧率", "低帧", "帧时间曲线", "图形接口", "GPU/CPU", "CPU", "内存", "功耗", "锁定穿透", dark ? "深色" : "浅色" }
+        : new[] { "FPS", "1% Low", "Graph", "API", "GPU/CPU", "CPU", "RAM", "Power", "Click-Through", dark ? "Dark" : "Light" };
 
     internal HudOptions(ToggleSwitch enabled, Grid grid, bool compact)
     {
         master = enabled;
-        string[] names = ["帧率", "低帧", "帧时间曲线", "图形接口", "GPU/CPU 耗时", "CPU 占用", "内存", "功耗", "锁定穿透", "深色"];
+        string[] names = ChipNames(c.IsDark);
         Action<bool>[] set = [v => c.ShowFps = v, v => c.ShowFrameStats = v, v => c.ShowGraph = v,
             v => c.ShowApi = v, v => c.ShowGpuCpuMs = v, v => c.ShowCpu = v, v => c.ShowRam = v,
             v => c.ShowPower = v, v => c.Locked = v, v => c.IsDark = v];
@@ -122,9 +162,10 @@ internal sealed class HudOptions : IDisposable
             ButtonBase b;
             if (i == names.Length)
             {
-                b = new Button { Content = "重置位置" };
-                b.Click += (_, _) => { c.PosX = c.PosY = -1; App.Instance.ApplySettings(); };
-                Grid.SetColumnSpan(b, columns - i % columns);
+                resetBtn = new Button { Content = Lang.T("重置位置", "Reset Position") };
+                resetBtn.Click += (_, _) => { c.PosX = c.PosY = -1; App.Instance.ApplySettings(); };
+                Grid.SetColumnSpan(resetBtn, columns - i % columns);
+                b = resetBtn;
             }
             else
             {
@@ -163,10 +204,15 @@ internal sealed class HudOptions : IDisposable
     {
         updating = true;
         master.IsOn = c.Enabled;
+        string[] names = ChipNames(c.IsDark);
         bool[] values = [c.ShowFps, c.ShowFrameStats, c.ShowGraph, c.ShowApi, c.ShowGpuCpuMs,
             c.ShowCpu, c.ShowRam, c.ShowPower, c.Locked, c.IsDark];
-        for (int i = 0; i < values.Length; i++) chips[i].IsChecked = values[i];
-        chips[9].Content = c.IsDark ? "深色" : "浅色";
+        for (int i = 0; i < values.Length; i++)
+        {
+            chips[i].IsChecked = values[i];
+            chips[i].Content = names[i];
+        }
+        resetBtn.Content = Lang.T("重置位置", "Reset Position");
         updating = false;
     }
 }

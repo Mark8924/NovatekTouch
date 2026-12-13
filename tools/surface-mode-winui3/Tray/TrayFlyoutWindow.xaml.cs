@@ -1,5 +1,7 @@
 using System;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
 using Windows.Graphics;
 
 namespace ShengControlCenter;
@@ -92,10 +94,29 @@ public sealed partial class TrayFlyoutWindow : Window
     {
         Root.RequestedTheme = app.Theme;
         ThemeIcon.Glyph = app.Config.IsDark ? "\uE706" : "\uE708";
+        TitleText.Text = Lang.T("控制中心", "Control Center");
+        LangBtn.Content = Lang.IsZh ? "EN" : "中";
+        string langTip = Lang.T("Switch to English", "切换为中文");
+        AutomationProperties.SetName(LangBtn, langTip);
+        ToolTipService.SetToolTip(LangBtn, langTip);
+        string themeTip = Lang.T("切换主题", "Toggle Theme");
+        AutomationProperties.SetName(ThemeBtn, themeTip);
+        ToolTipService.SetToolTip(ThemeBtn, themeTip);
+        OpenBtn.Content = Lang.T("主窗口", "Open");
+        DisplayHeader.Text = Lang.T("显示", "Display");
+        OutputHeader.Text = Lang.T("外接显示器", "External Display");
+        SurfaceHeader.Text = Lang.T("触控模式", "Touch Mode");
+        PerfHeader.Text = Lang.T("性能", "Performance");
+        HudHeader.Text = Lang.T("性能浮窗", "FPS HUD");
+        AutomationProperties.SetName(Master, HudHeader.Text);
+        AudioBtn.Content = Lang.T("音频", "Audio");
+        GraphicsBtn.Content = Lang.T("图形", "Graphics");
+        QuitBtn.Content = Lang.T("退出", "Quit");
         Native.ApplyWindowChrome(this, app.Config.IsDark);
     }
 
     void ChangeTheme(object sender, RoutedEventArgs e) => app.ToggleTheme();
+    void ChangeLang(object sender, RoutedEventArgs e) => app.ToggleLanguage();
     void Open(object sender, RoutedEventArgs e) => app.Open(0);
     void Audio(object sender, RoutedEventArgs e) => app.Open(1);
     void Graphics(object sender, RoutedEventArgs e) => app.Open(2);

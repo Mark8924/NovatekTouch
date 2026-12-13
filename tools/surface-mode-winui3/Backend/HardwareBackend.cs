@@ -355,7 +355,7 @@ internal sealed class HardwareBackend {
     }
 
     static string KbdBacklightLabel(int level) {
-        if (level <= 0) return "关闭 (0%)";
+        if (level <= 0) return Lang.T("关闭 (0%)", "Off (0%)");
         return level + "%";
     }
 
@@ -430,9 +430,9 @@ internal sealed class HardwareBackend {
 
     static string SlatePolicyLabel(int policy) {
         switch (policy) {
-            case PolicyDesktop: return "锁定桌面模式";
-            case PolicyTablet: return "锁定平板模式";
-            default: return "自动跟随键盘";
+            case PolicyDesktop: return Lang.T("锁定桌面", "Desktop");
+            case PolicyTablet: return Lang.T("锁定平板", "Tablet");
+            default: return Lang.T("跟随键盘", "Auto");
         }
     }
 
@@ -445,7 +445,7 @@ internal sealed class HardwareBackend {
     }
 
     static string PostureStateLabel(int slate) {
-        return slate == 0 ? "平板模式" : "桌面模式";
+        return slate == 0 ? Lang.T("平板模式", "Tablet") : Lang.T("桌面模式", "Desktop");
     }
 
     static bool SendPnp0c60Toggle() {
@@ -707,9 +707,9 @@ internal sealed class HardwareBackend {
     }
 
     static string PrimeCapShortLabel(uint capKhz) {
-        if (capKhz == 0U || capKhz >= 3000000U) return "满血性能 (3.19 GHz)";
-        if (capKhz >= 2500000U) return "冷静均衡 (2.73 GHz)";
-        return "静音省电 (2.34 GHz)";
+        if (capKhz == 0U || capKhz >= 3000000U) return Lang.T("性能 (3.19 GHz)", "Performance (3.19 GHz)");
+        if (capKhz >= 2500000U) return Lang.T("均衡 (2.73 GHz)", "Balanced (2.73 GHz)");
+        return Lang.T("静音 (2.34 GHz)", "Quiet (2.34 GHz)");
     }
 
     static bool PushTouchHighRespToDriver(bool enabled) {
@@ -758,11 +758,11 @@ internal sealed class HardwareBackend {
 
     internal static string PenActionLabel(int action) {
         switch (action) {
-            case PenActionDisabled: return "禁用";
-            case PenActionBarrel: return "右键 / 圈选";
-            case PenActionEraser: return "橡皮擦";
-            case PenActionShortcut: return "Windows 笔快捷方式";
-            default: return "未知";
+            case PenActionDisabled: return Lang.T("禁用", "Disabled");
+            case PenActionBarrel: return Lang.T("右键 / 圈选", "Right-Click / Lasso");
+            case PenActionEraser: return Lang.T("橡皮擦", "Eraser");
+            case PenActionShortcut: return Lang.T("快捷方式", "Shortcut");
+            default: return Lang.T("未知", "Unknown");
         }
     }
 
@@ -842,20 +842,20 @@ internal sealed class HardwareBackend {
 
     static string ModeLabel(int mode) {
         switch (mode) {
-            case 0: return "关闭";
-            case 1: return "触摸板";
-            case 2: return "数位板";
-            default: return "未知";
+            case 0: return Lang.T("关闭", "Off");
+            case 1: return Lang.T("触摸板", "Touchpad");
+            case 2: return Lang.T("数位板", "Pen Tablet");
+            default: return Lang.T("未知", "Unknown");
         }
     }
 
     static string EmitModeLabel(int emit) {
         switch (emit) {
-            case 0: return "内屏直显";
-            case 1: return "仅外接屏 (触摸板)";
-            case 2: return "已关闭/熄屏";
-            case 3: return "仅外接屏 (数位板)";
-            default: return "未知(" + emit + ")";
+            case 0: return Lang.T("内屏直显", "Panel");
+            case 1: return Lang.T("触摸板", "Touchpad");
+            case 2: return Lang.T("已关闭", "Off");
+            case 3: return Lang.T("数位板", "Pen Tablet");
+            default: return Lang.T("未知(", "Unknown(") + emit + ")";
         }
     }
 
@@ -900,9 +900,9 @@ internal sealed class HardwareBackend {
                     return null;
                 }
             }
-            return @"未找到焦点触控笔配对工具，请检查 C:\WinSheng\tools\pen。";
+            return Lang.T(@"未找到配对工具 (C:\WinSheng\tools\pen)", @"Pairing tool not found (C:\WinSheng\tools\pen)");
         } catch (Exception ex) {
-            return "启动配对工具失败 " + ex.Message;
+            return Lang.T("启动配对工具失败: ", "Failed to launch pairing tool: ") + ex.Message;
         }
     }
 
@@ -1254,7 +1254,7 @@ internal sealed class HardwareBackend {
             result = SetDisplayConfig(0, 0, 0, 0, SDC_APPLY | TopologyIds[topology]);
         } else {
             var dm = CurrentDisplay();
-            if (dm.dmPelsWidth <= 0) return "无法读取主显示器模式";
+            if (dm.dmPelsWidth <= 0) return Lang.T("无法读取主显示器模式", "Failed to read display mode");
             dm.dmFields = 0;
             if (resolution >= 0) {
                 var (w, h) = Resolutions[resolution];
@@ -1274,7 +1274,7 @@ internal sealed class HardwareBackend {
             result = ChangeDisplaySettingsEx(null, ref dm, 0, 2, 0); // CDS_TEST
             if (result == 0) result = ChangeDisplaySettingsEx(null, ref dm, 0, 1, 0); // CDS_UPDATEREGISTRY
         }
-        return result == 0 ? null : $"无法切换显示模式，请检查显示器连接和支持的模式（{result}）";
+        return result == 0 ? null : Lang.T($"切换显示模式失败 ({result})", $"Failed to switch display mode ({result})");
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -1398,9 +1398,9 @@ internal sealed class HardwareBackend {
             using (var k = Registry.LocalMachine.CreateSubKey(RegAdrenoParams)) {
                 k?.SetValue(RegPanelStretch, stretch ? 1 : 0, RegistryValueKind.DWord);
             }
-            return "已保存设置，请更新 Adreno740 v2.18.16.0+ 驱动以实时生效";
+            return Lang.T("已保存，需更新 Adreno740 驱动生效", "Saved; update Adreno740 driver to apply live");
         } catch {
-            return "未检测到 Adreno740 v2.18.16.0+ 驱动，无法切换拉伸模式";
+            return Lang.T("未检测到 Adreno740 驱动", "Adreno740 driver not found");
         }
     }
 
@@ -1420,7 +1420,7 @@ internal sealed class HardwareBackend {
     internal string SetPosture(int policy) {
         bool ok = ApplyPosturePolicyOnce(policy, true, attached, ref pendingSlateTarget, ref lastSlateToggleTick);
         FixDesktopIconSpacing(false);
-        return ok ? null : "无法切换系统形态，请检查键盘驱动";
+        return ok ? null : Lang.T("无法切换系统形态", "Failed to toggle posture");
     }
 
     internal static void SetPen(bool middle, int action) =>
@@ -1429,7 +1429,7 @@ internal sealed class HardwareBackend {
     internal static string SetTier(int tier) {
         uint cap = PerfCapPresets[2 - tier];
         SavePrimeCapKhz(cap);
-        return PushPrimeCapToDriver(cap) ? null : "已保存，等待 SM8550Perf 驱动";
+        return PushPrimeCapToDriver(cap) ? null : Lang.T("已保存，等待 SM8550Perf 驱动", "Saved; waiting for SM8550Perf driver");
     }
 
     // Called serially from the hardware queue, including on display and keyboard changes.
@@ -1462,9 +1462,9 @@ internal sealed class HardwareBackend {
         ushort ratio = EncodeRatioQ12(w, h);
         bool ok = PushToDriver(mode, ratio, area, out byte flags, out _);
         ComputeActiveMm(ratio, out double mmX, out double mmY);
-        string surface = ok ? EmitModeLabel(flags & 15) : "等待 NovatekTouch 驱动";
+        string surface = ok ? EmitModeLabel(flags & 15) : Lang.T("等待 NovatekTouch 驱动", "Waiting for NovatekTouch");
         if (ok && (flags & 0x20) != 0)
-            surface += $"   有效区 {mmX * area / 100:F1} × {mmY * area / 100:F1} mm";
+            surface += $"   {mmX * area / 100:F1} × {mmY * area / 100:F1} mm";
         bool stretch = TryQueryPanelStretchFill(out bool liveStretch) ? liveStretch : LoadSavedPanelStretchFill();
         return new(w, h, dm.dmDisplayFrequency, dm.dmDisplayOrientation, Topology(), stretch, tier, online,
             mode, surface, area, LoadSavedTouchHighResp(),

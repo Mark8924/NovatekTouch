@@ -37,10 +37,11 @@ Size(typeof(TelemetryBackend), "SYSTEM_BATTERY_STATE", 32);
 Size(typeof(TelemetryBackend), "MODULEENTRY32W", 1080);
 
 // Verify official default EQ preset (QcomAudio v2.4.3+ dax-default.xml 7-stage, 0 dB tweeter trim, DSP effects OFF)
-// and custom readback round-trip across the 312-byte kernel ABI.
+// and custom readback round-trip across the 312-byte kernel ABI in both ZH and EN modes.
 {
+    Lang.SetZh(true);
     var def = EqEngine.BuildPreset(0);
-    Check(def.PresetId == 0 && def.Name == "默认" && def.Active, "default preset identity");
+    Check(def.PresetId == 0 && def.Name == "默认" && def.Active, "default preset identity (zh)");
     Check(def.TweeterTrimDb == 0 && def.SoftLimiter, "default hardware trim & soft limiter");
     Check(!def.LoudnessEnabled && !def.VbassEnabled && !def.WideEnabled, "default fabricated DSP effects OFF");
     byte[] blob = EqEngine.SerializeBlob(def, true);
@@ -52,10 +53,16 @@ Size(typeof(TelemetryBackend), "MODULEENTRY32W", 1080);
     Check(blob.AsSpan().SequenceEqual(EqEngine.SerializeBlob(def, false)), "non-persistent preview");
 
     var custom = EqEngine.BuildPreset(255);
-    Check(custom.PresetId == 255 && custom.Name == "自定义", "custom preset identity");
+    Check(custom.PresetId == 255 && custom.Name == "自定义", "custom preset identity (zh)");
     byte[] cblob = EqEngine.SerializeBlob(custom, true);
     var cdec = EqEngine.DeserializeBlob(cblob);
-    Check(cdec != null && cdec.PresetId == 255 && cdec.Name == "自定义", "custom EQ readback");
+    Check(cdec != null && cdec.PresetId == 255 && cdec.Name == "自定义", "custom EQ readback (zh)");
+
+    Lang.SetZh(false);
+    var defEn = EqEngine.BuildPreset(0);
+    var customEn = EqEngine.BuildPreset(255);
+    Check(defEn.Name == "Default" && customEn.Name == "Custom", "bilingual preset names (en)");
+    Lang.SetZh(true);
 }
 Check(EqEngine.DeserializeBlob(new byte[312]) == null, "bad magic");
 Check(EqEngine.DeserializeBlob(new byte[311]) == null, "short payload");
