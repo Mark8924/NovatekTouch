@@ -8,14 +8,13 @@ namespace ShengControlCenter;
 public sealed partial class HomePage : Page
 {
     readonly App app = App.Instance;
-    readonly Pills area, light, posture, rotation;
+    readonly Pills area, light, posture;
     bool updating;
 
     public HomePage()
     {
         InitializeComponent();
         new QuickSettings(Resolution, RefreshRate, Scaling, Output, Surface, Performance, false);
-        rotation = new(RotationPills, ["0°", "90°", "180°", "270°"], i => app.Change(_ => HardwareBackend.SetDisplay(rotation: i)));
         area = new(Area, HardwareBackend.AreaPresets.Select(p => p + "%").ToArray(), i =>
             app.Change(_ => { HardwareBackend.SaveAreaPct(HardwareBackend.AreaPresets[i]); return null; }));
         light = new(Backlight, HardwareBackend.BacklightPresets.Select(p => p + "%").ToArray(),
@@ -55,7 +54,6 @@ public sealed partial class HomePage : Page
         string output = d.TopologyIndex < 0 ? "未知" : QuickSettings.Outputs[d.TopologyIndex];
         string scale = d.StretchFill ? "拉伸铺满" : "保持比例";
         DisplayInfo.Text = $"主屏 {d.Width} × {d.Height}    {d.Rate} Hz    {scale}    {output}";
-        rotation.Select(d.Rotation);
         PerfInfo.Text = d.PerfOnline ? "大核频率上限   " + new[] { "2.34 GHz", "2.73 GHz", "3.19 GHz" }[d.Tier]
             : "等待 SM8550Perf 驱动，当前显示保存的设置";
         SurfaceInfo.Text = d.Surface + "    以下设置仅在使用外接屏时生效";
