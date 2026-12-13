@@ -53,7 +53,7 @@ internal sealed class Pills
     }
 }
 
-internal sealed class QuickSettings
+internal sealed class QuickSettings : IDisposable
 {
     internal static readonly string[] Outputs = { "仅平板", "复制", "扩展", "仅外接" };
     internal static readonly string[] Tiers = { "静音低温", "均衡推荐", "性能释放" };
@@ -76,6 +76,8 @@ internal sealed class QuickSettings
         Update();
     }
 
+    public void Dispose() => App.Instance.DeviceChanged -= Update;
+
     void Update()
     {
         if (App.Instance.Device is not { } d) return;
@@ -87,7 +89,7 @@ internal sealed class QuickSettings
     }
 }
 
-internal sealed class HudOptions
+internal sealed class HudOptions : IDisposable
 {
     readonly FpsHudConfig c = App.Instance.Config;
     readonly ToggleButton[] chips;
@@ -146,6 +148,8 @@ internal sealed class HudOptions
         App.Instance.SettingsChanged += Update;
         Update();
     }
+
+    public void Dispose() => App.Instance.SettingsChanged -= Update;
 
     void Update()
     {
