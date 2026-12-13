@@ -21,20 +21,12 @@
    </Border>
    <Border Style="{StaticResource Card}">
     <StackPanel Spacing="8">
-     <TextBlock x:Name="EnhanceSection" Style="{StaticResource Section}"/>
-     <Grid ColumnDefinitions="*,*" ColumnSpacing="16" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto">
-      <ToggleSwitch x:Name="Loud"/>
-      <Slider x:Name="LoudLevel" Grid.Column="1" Minimum="1" Maximum="10" StepFrequency="1"/>
-      <ToggleSwitch Grid.Row="1" x:Name="Bass"/>
-      <Slider Grid.Row="1" Grid.Column="1" x:Name="BassLevel" Minimum="1" Maximum="10" StepFrequency="1"/>
-      <ToggleSwitch Grid.Row="2" x:Name="Wide"/>
-      <Slider Grid.Row="2" Grid.Column="1" x:Name="WideLevel" Minimum="1" Maximum="10" StepFrequency="1"/>
-      <ToggleSwitch Grid.Row="3" x:Name="Limiter"/>
-      <ToggleSwitch Grid.Row="3" Grid.Column="1" x:Name="AutoGain"/>
-      <TextBlock Grid.Row="4" x:Name="TrimLabel" VerticalAlignment="Center"/>
-      <Slider Grid.Row="4" Grid.Column="1" x:Name="Trim" Maximum="18" StepFrequency="1"/>
-      <TextBlock Grid.Row="5" x:Name="GainLabel" VerticalAlignment="Center"/>
-      <Slider Grid.Row="5" Grid.Column="1" x:Name="PreGain" Minimum="-15" Maximum="6" StepFrequency="0.1"/>
+     <TextBlock x:Name="GainSection" Style="{StaticResource Section}"/>
+     <Grid ColumnDefinitions="*,*" ColumnSpacing="16" RowDefinitions="Auto,Auto">
+      <ToggleSwitch x:Name="Limiter"/>
+      <ToggleSwitch Grid.Column="1" x:Name="AutoGain"/>
+      <TextBlock Grid.Row="1" x:Name="GainLabel" VerticalAlignment="Center"/>
+      <Slider Grid.Row="1" Grid.Column="1" x:Name="PreGain" Minimum="-15" Maximum="6" StepFrequency="0.1"/>
      </Grid>
     </StackPanel>
    </Border>

@@ -619,7 +619,7 @@ public static class EqEngine {
                 p.PresetId = 255;
                 p.Name = parts[0];
                 p.Active = (parts[1] == "1");
-                int.TryParse(parts[2], out p.TweeterTrimDb);
+                p.TweeterTrimDb = 0; // Sanitize legacy tweeter trim on upgrade (official Halo DSP uses 0 dB)
                 p.AutoPreGain = (parts[3] == "1");
                 double.TryParse(parts[4], NumberStyles.Float, CultureInfo.InvariantCulture, out p.ManualPreGainDb);
                 p.SoftLimiter = (parts[5] == "1");
@@ -637,17 +637,10 @@ public static class EqEngine {
                         p.Bands[i] = new EqBand((EqFilterType)ft, en, fc, g, q);
                     }
                 }
-                if (parts.Length >= 17) {
-                    string[] ep = parts[16].Split(',');
-                    if (ep.Length >= 6) {
-                        p.LoudnessEnabled = (ep[0] == "1");
-                        int.TryParse(ep[1], out p.LoudnessLevel);
-                        p.VbassEnabled = (ep[2] == "1");
-                        int.TryParse(ep[3], out p.VbassLevel);
-                        p.WideEnabled = (ep[4] == "1");
-                        int.TryParse(ep[5], out p.WideLevel);
-                    }
-                }
+                // Sanitize legacy non-official enhancement flags on upgrade (still tolerates 17-column legacy rows)
+                p.LoudnessEnabled = false;
+                p.VbassEnabled = false;
+                p.WideEnabled = false;
                 list.Add(p);
             }
         } catch {}

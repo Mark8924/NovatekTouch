@@ -61,15 +61,8 @@ public sealed partial class AudioEqPage : Page
             Render();
             Write(false);
         };
-        Loud.Toggled += (_, _) => Change(() => profile.LoudnessEnabled = Loud.IsOn);
-        Bass.Toggled += (_, _) => Change(() => profile.VbassEnabled = Bass.IsOn);
-        Wide.Toggled += (_, _) => Change(() => profile.WideEnabled = Wide.IsOn);
         Limiter.Toggled += (_, _) => Change(() => profile.SoftLimiter = Limiter.IsOn);
         AutoGain.Toggled += (_, _) => Change(() => profile.AutoPreGain = AutoGain.IsOn);
-        LoudLevel.ValueChanged += (_, _) => Change(() => profile.LoudnessLevel = (int)LoudLevel.Value);
-        BassLevel.ValueChanged += (_, _) => Change(() => profile.VbassLevel = (int)BassLevel.Value);
-        WideLevel.ValueChanged += (_, _) => Change(() => profile.WideLevel = (int)WideLevel.Value);
-        Trim.ValueChanged += (_, _) => Change(() => profile.TweeterTrimDb = (int)Trim.Value);
         PreGain.ValueChanged += (_, _) => Change(() => profile.ManualPreGainDb = PreGain.Value);
         Curve.SizeChanged += (_, _) => Draw();
         ActualThemeChanged += (_, _) => Draw();
@@ -102,16 +95,9 @@ public sealed partial class AudioEqPage : Page
         ResetBtn.Content = Lang.T("重置", "Reset");
         presets.UpdateNames(PresetNames);
         CurveSection.Text = Lang.T("频率响应", "Frequency Response");
-        EnhanceSection.Text = Lang.T("声音增强", "Enhancement");
-        Loud.OnContent = Loud.OffContent = Lang.T("ISO-226 动态等响", "ISO-226 Loudness");
-        Bass.OnContent = Bass.OffContent = Lang.T("虚拟低音", "Virtual Bass");
-        Wide.OnContent = Wide.OffContent = Lang.T("立体声拓宽", "Soundstage");
+        GainSection.Text = Lang.T("增益与限幅", "Gain & Limiter");
         Limiter.OnContent = Limiter.OffContent = Lang.T("软限幅", "Soft Limiter");
         AutoGain.OnContent = AutoGain.OffContent = Lang.T("自动前级增益", "Auto Pre-Gain");
-        AutomationProperties.SetName(LoudLevel, Lang.T("动态等响强度", "Loudness Level"));
-        AutomationProperties.SetName(BassLevel, Lang.T("虚拟低音强度", "Virtual Bass Level"));
-        AutomationProperties.SetName(WideLevel, Lang.T("拓宽强度", "Soundstage Level"));
-        AutomationProperties.SetName(Trim, Lang.T("高音衰减", "Tweeter Trim"));
         AutomationProperties.SetName(PreGain, Lang.T("前级增益", "Pre-Gain"));
         ParamSection.Text = Lang.T("参量滤波器", "Parametric EQ");
         int slotIdx = Math.Max(0, Slot.SelectedIndex);
@@ -248,6 +234,10 @@ public sealed partial class AudioEqPage : Page
     void Write(bool persist)
     {
         lastWrite = Environment.TickCount64;
+        profile.LoudnessEnabled = false;
+        profile.VbassEnabled = false;
+        profile.WideEnabled = false;
+        profile.TweeterTrimDb = 0;
         SetError(EqEngine.TrySetToDriver(profile, persist, out string error) ? null : error);
     }
 
@@ -257,16 +247,8 @@ public sealed partial class AudioEqPage : Page
         var p = profile;
         presets.Select(p.PresetId == 0 ? 0 : 1);
         Bypass.IsOn = !p.Active;
-        Loud.IsOn = LoudLevel.IsEnabled = p.LoudnessEnabled;
-        Bass.IsOn = BassLevel.IsEnabled = p.VbassEnabled;
-        Wide.IsOn = WideLevel.IsEnabled = p.WideEnabled;
-        LoudLevel.Value = p.LoudnessLevel;
-        BassLevel.Value = p.VbassLevel;
-        WideLevel.Value = p.WideLevel;
         Limiter.IsOn = p.SoftLimiter;
         AutoGain.IsOn = p.AutoPreGain;
-        Trim.Value = p.TweeterTrimDb;
-        TrimLabel.Text = Lang.T($"高音衰减   {p.TweeterTrimDb} dB", $"Tweeter Trim   {p.TweeterTrimDb} dB");
         PreGain.IsEnabled = !p.AutoPreGain;
         PreGain.Value = EqEngine.ComputeEffectivePreGainDb(p);
         GainLabel.Text = Lang.T($"前级增益   {PreGain.Value:0.0} dB", $"Pre-Gain   {PreGain.Value:0.0} dB");
@@ -303,7 +285,7 @@ public sealed partial class AudioEqPage : Page
         for (int i = 0; i <= 256; i++)
         {
             double t = i / 256d, hz = Math.Clamp(31.25 * Math.Pow(2, t * 10 - .5), 20, 20000);
-            double db = EqEngine.EvalProfileDb(profile, hz, false) + EqEngine.EvalLoudnessDeltaDb(profile, hz, volume);
+            double db = EqEngine.EvalProfileDb(profile, hz, false);
             var point = new Point(w * t, h * (15 - Math.Clamp(db, -15, 15)) / 30);
             area.Points.Add(point);
             line.Points.Add(point);
