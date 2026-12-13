@@ -16,8 +16,6 @@
      <Grid x:Name="Scaling"/>
      <TextBlock Text="外接显示器" FontWeight="SemiBold"/>
      <Grid x:Name="Output"/>
-     <TextBlock Text="主屏旋转" FontWeight="SemiBold"/>
-     <Grid x:Name="RotationPills"/>
     </StackPanel>
    </Border>
    <Border Style="{StaticResource Card}">
