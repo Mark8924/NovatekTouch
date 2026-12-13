@@ -16,11 +16,9 @@
      <Grid x:Name="Presets"/>
      <Grid ColumnDefinitions="*,Auto">
       <TextBlock Text="频率响应" Style="{StaticResource Section}"/>
-      <TextBlock Grid.Column="1" Text="拖动曲线或滑块可自定义增益（dB）" Style="{StaticResource Note}"/>
+      <TextBlock Grid.Column="1" Text="拖动下方滑块可自定义增益（dB）" Style="{StaticResource Note}"/>
      </Grid>
-     <Canvas x:Name="Curve" Height="164" Background="Transparent" ManipulationMode="None"
-             PointerPressed="BeginEdit" PointerMoved="Edit" PointerReleased="FinishEdit"
-             PointerCanceled="FinishEdit" PointerCaptureLost="FinishEdit"/>
+     <Canvas x:Name="Curve" Height="164" Background="Transparent" IsHitTestVisible="False"/>
      <Grid x:Name="Bands"/>
      <TextBlock x:Name="Description" Style="{StaticResource Note}"/>
     </StackPanel>

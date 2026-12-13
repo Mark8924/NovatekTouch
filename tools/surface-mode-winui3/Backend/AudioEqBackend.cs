@@ -58,16 +58,16 @@ public class EqProfile {
         Name = "PixelOS 原厂均衡";
         PresetId = 0;
         Active = true;
-        TweeterTrimDb = 6;
+        TweeterTrimDb = 3;
         AutoPreGain = true;
-        ManualPreGainDb = -1.25;
+        ManualPreGainDb = -2.70;
         SoftLimiter = true;
         LoudnessEnabled = true;
-        LoudnessLevel = 7;
+        LoudnessLevel = 6;
         VbassEnabled = true;
         VbassLevel = 5;
         WideEnabled = true;
-        WideLevel = 4;
+        WideLevel = 5;
         Bands = new EqBand[10];
     }
 
@@ -232,9 +232,9 @@ public static class EqEngine {
         if (p == null || !p.Active || !p.LoudnessEnabled || p.LoudnessLevel <= 0) return 0.0;
         double comp = ComputeLoudnessFactor(volDb);
         double lvl = Math.Max(1, Math.Min(10, p.LoudnessLevel)) / 10.0;
-        double gLow = 1.45 * comp * lvl;
-        double gMid = -(0.08 + (1.0 - comp) * 0.23) * lvl;
-        double gAir = 0.41 * comp * lvl;
+        double gLow = 0.95 * comp * lvl;
+        double gMid = -(0.03 + (1.0 - comp) * 0.11) * lvl;
+        double gAir = 0.38 * comp * lvl;
 
         double rL, iL, rM, iM, rA, iA;
         EvalBiquadComplex(1304826.0 / QScale, 0.0, -1304826.0 / QScale, -265799241.0 / QScale, 131608076.0 / QScale, freqHz, out rL, out iL);
@@ -487,111 +487,116 @@ public static class EqEngine {
 
         switch (id) {
             case 0:
-                p.TweeterTrimDb = 6;
-                p.LoudnessEnabled = true; p.LoudnessLevel = 7;
+                // Balanced Hi-Fi / ViPER Clarity default (clear highs, tight punchy bass, natural mids)
+                p.TweeterTrimDb = 3;
+                p.LoudnessEnabled = true; p.LoudnessLevel = 6;
                 p.VbassEnabled = true; p.VbassLevel = 5;
-                p.WideEnabled = true; p.WideLevel = 4;
+                p.WideEnabled = true; p.WideLevel = 5;
                 p.Bands = new EqBand[] {
-                    new EqBand(EqFilterType.HighPass,  true,    70,  0.0, 0.71),
-                    new EqBand(EqFilterType.Peaking,   true,   190,  2.0, 0.90),
-                    new EqBand(EqFilterType.Peaking,   true,   520, -6.0, 1.10),
-                    new EqBand(EqFilterType.Peaking,   true,  4600, -2.5, 1.40),
-                    new EqBand(EqFilterType.Peaking,   true,  9000, -5.0, 1.50),
-                    new EqBand(EqFilterType.HighShelf, true,  7800, -6.0, 0.75),
-                    new EqBand(EqFilterType.Peaking,   false,  120,  0.0, 1.00),
+                    new EqBand(EqFilterType.HighPass,  true,    55,  0.0, 0.71),
+                    new EqBand(EqFilterType.Peaking,   true,   125,  2.8, 0.85),
+                    new EqBand(EqFilterType.Peaking,   true,   520, -2.4, 1.15),
+                    new EqBand(EqFilterType.Peaking,   true,  2400,  1.4, 1.10),
+                    new EqBand(EqFilterType.Peaking,   true,  4800, -2.2, 1.60),
+                    new EqBand(EqFilterType.HighShelf, true, 10500,  1.5, 0.75),
+                    new EqBand(EqFilterType.Peaking,   false,  250,  0.0, 1.00),
                     new EqBand(EqFilterType.Peaking,   false, 1000,  0.0, 1.00),
-                    new EqBand(EqFilterType.Peaking,   false, 2500,  0.0, 1.00),
+                    new EqBand(EqFilterType.Peaking,   false, 8000,  0.0, 1.00),
                     new EqBand(EqFilterType.Peaking,   false,14000,  0.0, 1.00)
                 };
                 break;
             case 1:
-                p.TweeterTrimDb = 5;
-                p.LoudnessEnabled = true; p.LoudnessLevel = 6;
+                // Vocal clarity
+                p.TweeterTrimDb = 3;
+                p.LoudnessEnabled = true; p.LoudnessLevel = 5;
                 p.VbassEnabled = true; p.VbassLevel = 3;
-                p.WideEnabled = true; p.WideLevel = 3;
+                p.WideEnabled = true; p.WideLevel = 4;
                 p.Bands = new EqBand[] {
-                    new EqBand(EqFilterType.HighPass,  true,    75,  0.0, 0.71),
-                    new EqBand(EqFilterType.Peaking,   true,   180,  1.5, 0.90),
-                    new EqBand(EqFilterType.Peaking,   true,   520, -6.5, 1.10),
-                    new EqBand(EqFilterType.Peaking,   true,  1800,  2.2, 1.10),
-                    new EqBand(EqFilterType.Peaking,   true,  3200,  1.5, 1.30),
-                    new EqBand(EqFilterType.Peaking,   true,  5200, -3.0, 1.50),
-                    new EqBand(EqFilterType.Peaking,   true,  9000, -5.5, 1.50),
-                    new EqBand(EqFilterType.HighShelf, true,  8000, -5.5, 0.75),
-                    new EqBand(EqFilterType.Peaking,   false,  120,  0.0, 1.00),
+                    new EqBand(EqFilterType.HighPass,  true,    65,  0.0, 0.71),
+                    new EqBand(EqFilterType.Peaking,   true,   150,  1.5, 0.90),
+                    new EqBand(EqFilterType.Peaking,   true,   500, -3.0, 1.15),
+                    new EqBand(EqFilterType.Peaking,   true,  1800,  2.5, 1.10),
+                    new EqBand(EqFilterType.Peaking,   true,  3200,  1.8, 1.25),
+                    new EqBand(EqFilterType.Peaking,   true,  5200, -2.5, 1.60),
+                    new EqBand(EqFilterType.HighShelf, true, 11000,  1.0, 0.75),
+                    new EqBand(EqFilterType.Peaking,   false,  250,  0.0, 1.00),
+                    new EqBand(EqFilterType.Peaking,   false, 8000,  0.0, 1.00),
                     new EqBand(EqFilterType.Peaking,   false,14000,  0.0, 1.00)
                 };
                 break;
             case 2:
-                p.TweeterTrimDb = 4;
-                p.LoudnessEnabled = true; p.LoudnessLevel = 5;
+                // Gaming / crisp transients
+                p.TweeterTrimDb = 2;
+                p.LoudnessEnabled = true; p.LoudnessLevel = 4;
                 p.VbassEnabled = false; p.VbassLevel = 3;
-                p.WideEnabled = false; p.WideLevel = 2;
+                p.WideEnabled = true; p.WideLevel = 5;
                 p.Bands = new EqBand[] {
-                    new EqBand(EqFilterType.HighPass,  true,    80,  0.0, 0.71),
-                    new EqBand(EqFilterType.Peaking,   true,   150,  2.5, 1.00),
-                    new EqBand(EqFilterType.Peaking,   true,   520, -6.0, 1.15),
-                    new EqBand(EqFilterType.Peaking,   true,  2600,  1.8, 1.20),
-                    new EqBand(EqFilterType.Peaking,   true,  5500, -2.0, 1.50),
-                    new EqBand(EqFilterType.Peaking,   true,  9000, -4.5, 1.50),
-                    new EqBand(EqFilterType.HighShelf, true,  9500, -4.0, 0.75),
+                    new EqBand(EqFilterType.HighPass,  true,    65,  0.0, 0.71),
+                    new EqBand(EqFilterType.Peaking,   true,   130,  2.2, 0.95),
+                    new EqBand(EqFilterType.Peaking,   true,   500, -2.5, 1.15),
+                    new EqBand(EqFilterType.Peaking,   true,  2800,  2.5, 1.20),
+                    new EqBand(EqFilterType.Peaking,   true,  5500, -1.5, 1.60),
+                    new EqBand(EqFilterType.HighShelf, true, 10000,  2.0, 0.75),
+                    new EqBand(EqFilterType.Peaking,   false,  250,  0.0, 1.00),
                     new EqBand(EqFilterType.Peaking,   false, 1000,  0.0, 1.00),
-                    new EqBand(EqFilterType.Peaking,   false, 4000,  0.0, 1.00),
+                    new EqBand(EqFilterType.Peaking,   false, 8000,  0.0, 1.00),
                     new EqBand(EqFilterType.Peaking,   false,14000,  0.0, 1.00)
                 };
                 break;
             case 3:
-                p.TweeterTrimDb = 7;
+                // Cinema / deep immersive bass & wide stage
+                p.TweeterTrimDb = 3;
                 p.LoudnessEnabled = true; p.LoudnessLevel = 8;
                 p.VbassEnabled = true; p.VbassLevel = 8;
-                p.WideEnabled = true; p.WideLevel = 7;
+                p.WideEnabled = true; p.WideLevel = 8;
                 p.Bands = new EqBand[] {
-                    new EqBand(EqFilterType.HighPass,  true,    55,  0.0, 0.71),
-                    new EqBand(EqFilterType.LowShelf,  true,   160,  4.0, 0.75),
-                    new EqBand(EqFilterType.Peaking,   true,   500, -6.5, 1.10),
-                    new EqBand(EqFilterType.Peaking,   true,  2000,  1.5, 1.00),
-                    new EqBand(EqFilterType.Peaking,   true,  4800, -3.0, 1.40),
-                    new EqBand(EqFilterType.Peaking,   true,  9000, -5.5, 1.50),
-                    new EqBand(EqFilterType.HighShelf, true,  7500, -6.5, 0.75),
-                    new EqBand(EqFilterType.Peaking,   false,  100,  0.0, 1.00),
+                    new EqBand(EqFilterType.HighPass,  true,    48,  0.0, 0.71),
+                    new EqBand(EqFilterType.LowShelf,  true,   130,  4.2, 0.75),
+                    new EqBand(EqFilterType.Peaking,   true,   500, -3.0, 1.15),
+                    new EqBand(EqFilterType.Peaking,   true,  2000,  1.5, 1.05),
+                    new EqBand(EqFilterType.Peaking,   true,  4800, -2.5, 1.50),
+                    new EqBand(EqFilterType.HighShelf, true, 10000,  1.2, 0.75),
+                    new EqBand(EqFilterType.Peaking,   false,  250,  0.0, 1.00),
                     new EqBand(EqFilterType.Peaking,   false, 1000,  0.0, 1.00),
+                    new EqBand(EqFilterType.Peaking,   false, 8000,  0.0, 1.00),
                     new EqBand(EqFilterType.Peaking,   false,14000,  0.0, 1.00)
                 };
                 break;
             case 4:
-                p.TweeterTrimDb = 8;
-                p.LoudnessEnabled = true; p.LoudnessLevel = 7;
+                // Soft / late-night relaxed listening
+                p.TweeterTrimDb = 5;
+                p.LoudnessEnabled = true; p.LoudnessLevel = 6;
                 p.VbassEnabled = true; p.VbassLevel = 4;
                 p.WideEnabled = true; p.WideLevel = 3;
                 p.Bands = new EqBand[] {
-                    new EqBand(EqFilterType.HighPass,  true,    70,  0.0, 0.71),
-                    new EqBand(EqFilterType.Peaking,   true,   200,  2.0, 0.90),
-                    new EqBand(EqFilterType.Peaking,   true,   520, -6.0, 1.10),
-                    new EqBand(EqFilterType.Peaking,   true,  3500, -2.5, 1.20),
-                    new EqBand(EqFilterType.Peaking,   true,  6500, -4.0, 1.30),
-                    new EqBand(EqFilterType.Peaking,   true,  9000, -6.0, 1.50),
-                    new EqBand(EqFilterType.HighShelf, true,  7000, -7.5, 0.70),
+                    new EqBand(EqFilterType.HighPass,  true,    65,  0.0, 0.71),
+                    new EqBand(EqFilterType.Peaking,   true,   160,  2.0, 0.90),
+                    new EqBand(EqFilterType.Peaking,   true,   520, -3.0, 1.15),
+                    new EqBand(EqFilterType.Peaking,   true,  4200, -3.0, 1.40),
+                    new EqBand(EqFilterType.HighShelf, true,  8000, -2.5, 0.75),
+                    new EqBand(EqFilterType.Peaking,   false,  250,  0.0, 1.00),
                     new EqBand(EqFilterType.Peaking,   false, 1000,  0.0, 1.00),
                     new EqBand(EqFilterType.Peaking,   false, 2200,  0.0, 1.00),
+                    new EqBand(EqFilterType.Peaking,   false, 9000,  0.0, 1.00),
                     new EqBand(EqFilterType.Peaking,   false,14000,  0.0, 1.00)
                 };
                 break;
             case 6:
-                // Hi-Fi Bookshelf Speaker Equal-Loudness Preset (Huawei-inspired flagship tablet tuning)
-                p.TweeterTrimDb = 6;
-                p.LoudnessEnabled = true; p.LoudnessLevel = 9;
+                // Music / ViPER Hi-Fi (punchy natural bass + airy XHiFi clarity + wide soundstage)
+                p.TweeterTrimDb = 2;
+                p.LoudnessEnabled = true; p.LoudnessLevel = 7;
                 p.VbassEnabled = true; p.VbassLevel = 7;
-                p.WideEnabled = true; p.WideLevel = 6;
+                p.WideEnabled = true; p.WideLevel = 7;
                 p.Bands = new EqBand[] {
-                    new EqBand(EqFilterType.HighPass,  true,    62,  0.0, 0.71),
-                    new EqBand(EqFilterType.Peaking,   true,   135,  3.2, 0.85),
-                    new EqBand(EqFilterType.Peaking,   true,   220,  1.8, 1.00),
-                    new EqBand(EqFilterType.Peaking,   true,   540, -5.5, 1.15),
-                    new EqBand(EqFilterType.Peaking,   true,  1600,  1.2, 1.10),
-                    new EqBand(EqFilterType.Peaking,   true,  4800, -2.8, 1.45),
-                    new EqBand(EqFilterType.Peaking,   true,  8800, -4.5, 1.50),
-                    new EqBand(EqFilterType.HighShelf, true,  8200, -5.0, 0.75),
+                    new EqBand(EqFilterType.HighPass,  true,    50,  0.0, 0.71),
+                    new EqBand(EqFilterType.LowShelf,  true,   115,  3.5, 0.78),
+                    new EqBand(EqFilterType.Peaking,   true,   500, -2.8, 1.15),
+                    new EqBand(EqFilterType.Peaking,   true,  2200,  1.8, 1.10),
+                    new EqBand(EqFilterType.Peaking,   true,  4800, -2.0, 1.60),
+                    new EqBand(EqFilterType.HighShelf, true, 11000,  2.5, 0.75),
+                    new EqBand(EqFilterType.Peaking,   false,  250,  0.0, 1.00),
                     new EqBand(EqFilterType.Peaking,   false, 1000,  0.0, 1.00),
+                    new EqBand(EqFilterType.Peaking,   false, 8000,  0.0, 1.00),
                     new EqBand(EqFilterType.Peaking,   false,14000,  0.0, 1.00)
                 };
                 break;

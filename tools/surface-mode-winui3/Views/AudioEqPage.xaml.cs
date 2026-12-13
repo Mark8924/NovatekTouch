@@ -6,7 +6,6 @@ using System.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using ShengAudioEq;
@@ -31,7 +30,6 @@ public sealed partial class AudioEqPage : Page
     bool updating, pending;
     double volume = -16;
     long lastWrite;
-    uint? pointer;
     EqBand Selected => profile.Bands[Math.Max(0, Slot.SelectedIndex)];
 
     public AudioEqPage()
@@ -229,30 +227,6 @@ public sealed partial class AudioEqPage : Page
             "滑块显示各频点的静态响应，调整时将转换为十段自定义均衡。可在下方直接编辑原始滤波器。";
         updating = false;
         Draw();
-    }
-
-    void BeginEdit(object sender, PointerRoutedEventArgs e)
-    {
-        if (pointer != null || !Curve.CapturePointer(e.Pointer)) return;
-        pointer = e.Pointer.PointerId;
-        Edit(sender, e);
-    }
-
-    void Edit(object sender, PointerRoutedEventArgs e)
-    {
-        if (pointer != e.Pointer.PointerId || Curve.ActualWidth <= 0) return;
-        var pt = e.GetCurrentPoint(Curve).Position;
-        int index = Math.Clamp((int)(pt.X * 10 / Curve.ActualWidth), 0, 9);
-        SetBand(index, Math.Clamp(15 - pt.Y * 30 / Curve.Height, -15, 15));
-        e.Handled = true;
-    }
-
-    void FinishEdit(object sender, PointerRoutedEventArgs e)
-    {
-        if (pointer != e.Pointer.PointerId) return;
-        pointer = null;
-        Curve.ReleasePointerCapture(e.Pointer);
-        Flush();
     }
 
     void Draw()

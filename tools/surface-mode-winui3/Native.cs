@@ -12,13 +12,18 @@ internal static class Native
     internal struct Rect { internal int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)]
     struct MonitorInfo { public int Size; public Rect Monitor, rcWork; public int Flags; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct AppBarData { public int Size; public nint Hwnd; public uint Callback; public uint Edge; public Rect Rc; public nint LParam; }
 
     [DllImport("user32")] static extern bool GetCursorPos(out PointInt32 pt);
     [DllImport("user32")] static extern nint MonitorFromPoint(PointInt32 pt, uint flags);
     [DllImport("user32")] static extern bool GetMonitorInfoW(nint monitor, ref MonitorInfo info);
     [DllImport("shcore")] static extern int GetDpiForMonitor(nint monitor, int type, out uint x, out uint y);
+    [DllImport("shell32")] static extern nuint SHAppBarMessage(uint msg, ref AppBarData data);
     [DllImport("user32")] internal static extern bool SetForegroundWindow(nint hwnd);
     [DllImport("user32")] internal static extern bool ShowWindow(nint hwnd, int command);
+    [DllImport("user32")] internal static extern bool IsIconic(nint hwnd);
+    [DllImport("user32")] internal static extern bool IsZoomed(nint hwnd);
     [DllImport("user32")] internal static extern uint GetDpiForWindow(nint hwnd);
     [DllImport("user32")] static extern nint GetWindowLongPtrW(nint hwnd, int index);
     [DllImport("user32")] static extern nint SetWindowLongPtrW(nint hwnd, int index, nint value);
@@ -49,18 +54,35 @@ internal static class Native
 
     internal static (Rect Area, double Scale) WorkArea(PointInt32? anchor = null)
     {
+        var (area, _, scale) = WorkAreaWithMonitor(anchor);
+        return (area, scale);
+    }
+
+    internal static (Rect Work, Rect Monitor, double Scale) WorkAreaWithMonitor(PointInt32? anchor = null)
+    {
         if (!GetCursorPos(out var cursor)) cursor = default;
         nint monitor = MonitorFromPoint(anchor ?? cursor, 2);
         var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
         GetMonitorInfoW(monitor, ref info);
         double scale = GetDpiForMonitor(monitor, 0, out uint dpi, out _) == 0 ? dpi / 96d : 1;
-        return (info.rcWork, scale);
+        return (info.rcWork, info.Monitor, scale);
+    }
+
+    internal static int TaskbarEdge(Rect monitor, Rect work)
+    {
+        if (work.Top > monitor.Top) return 1;       // ABE_TOP
+        if (work.Bottom < monitor.Bottom) return 3; // ABE_BOTTOM
+        if (work.Left > monitor.Left) return 0;     // ABE_LEFT
+        if (work.Right < monitor.Right) return 2;   // ABE_RIGHT
+        var abd = new AppBarData { Size = Marshal.SizeOf<AppBarData>() };
+        if (SHAppBarMessage(5, ref abd) != 0 && abd.Edge <= 3) return (int)abd.Edge;
+        return 3;
     }
 
     internal static void Floating(Window window, bool hud)
     {
         var presenter = OverlappedPresenter.Create();
-        presenter.SetBorderAndTitleBar(false, false);
+        presenter.SetBorderAndTitleBar(!hud, false);
         presenter.IsResizable = false;
         presenter.IsMaximizable = false;
         presenter.IsMinimizable = false;

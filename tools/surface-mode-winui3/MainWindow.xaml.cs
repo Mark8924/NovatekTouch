@@ -54,13 +54,15 @@ public sealed partial class MainWindow : Window
     {
         Nav.SelectedItem = Nav.MenuItems[page];
         Activate();
-        Native.ShowWindow(Native.Handle(this), 9);
+        nint h = Native.Handle(this);
+        Native.ShowWindow(h, Native.IsIconic(h) ? 9 : 5);
         EnsureInWorkArea();
-        Native.SetForegroundWindow(Native.Handle(this));
+        Native.SetForegroundWindow(h);
     }
 
     internal void EnsureInWorkArea()
     {
+        if (Native.IsZoomed(Native.Handle(this))) return;
         var pos = AppWindow.Position;
         var size = AppWindow.Size;
         var (area, scale) = Native.WorkArea(pos);

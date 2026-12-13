@@ -74,12 +74,15 @@ public sealed partial class TrayFlyoutWindow : Window
 
     internal void ShowPanel()
     {
-        var (area, scale) = Native.WorkArea();
+        var (area, monitor, scale) = Native.WorkAreaWithMonitor();
+        int edge = Native.TaskbarEdge(monitor, area);
         int margin = Math.Max(8, (int)Math.Round(12 * scale));
         int w = Math.Min((int)Math.Round(456 * scale), area.Right - area.Left - 2 * margin);
         int h = Math.Min((int)Math.Round(728 * scale), area.Bottom - area.Top - 2 * margin);
+        int x = edge == 0 ? area.Left + margin : area.Right - w - margin;
+        int y = edge == 1 ? area.Top + margin : area.Bottom - h - margin;
         Scroller.ChangeView(null, 0, null, true);
-        AppWindow.MoveAndResize(new RectInt32(area.Right - w - margin, area.Bottom - h - margin, w, h));
+        AppWindow.MoveAndResize(new RectInt32(x, y, w, h));
         Native.ApplyWindowChrome(this, app.Config.IsDark);
         Activate();
         Native.SetForegroundWindow(Native.Handle(this));
