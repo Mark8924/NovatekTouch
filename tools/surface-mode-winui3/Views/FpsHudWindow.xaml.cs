@@ -114,7 +114,12 @@ public sealed partial class FpsHudWindow : Window
             resize.Start();
         }
         else ApplyBounds(target);
-        if (!AppWindow.IsVisible) AppWindow.Show(false);
+        if (!AppWindow.IsVisible)
+        {
+            AppWindow.Show(false);
+            previous = default;
+            ApplyBounds(target);
+        }
     }
 
     void AnimateSize()

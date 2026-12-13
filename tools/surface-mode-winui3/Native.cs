@@ -29,6 +29,9 @@ internal static class Native
     [DllImport("user32")] static extern nint SetWindowLongPtrW(nint hwnd, int index, nint value);
     [DllImport("user32")] static extern bool SetLayeredWindowAttributes(nint hwnd, uint key, byte alpha, uint flags);
     [DllImport("user32")] static extern bool SetWindowPos(nint hwnd, nint order, int x, int y, int w, int h, uint flags);
+    [DllImport("user32")] static extern bool GetWindowRect(nint hwnd, out Rect rect);
+    [DllImport("user32")] static extern bool GetClientRect(nint hwnd, out Rect rect);
+    [DllImport("user32")] static extern bool ClientToScreen(nint hwnd, ref PointInt32 pt);
     [DllImport("gdi32")] static extern nint CreateRoundRectRgn(int x, int y, int right, int bottom, int w, int h);
     [DllImport("gdi32")] static extern bool DeleteObject(nint obj);
     [DllImport("user32")] static extern int SetWindowRgn(nint hwnd, nint region, bool redraw);
@@ -101,7 +104,26 @@ internal static class Native
         var style = GetWindowLongPtrW(hwnd, -20);
         SetWindowLongPtrW(hwnd, -20, locked ? style | WS_EX_TRANSPARENT : style & ~WS_EX_TRANSPARENT);
         SetLayeredWindowAttributes(hwnd, 0, (byte)(opacity * 255 / 100), 2);
-        var region = CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter);
+        // Clip strictly to the client rect so OverlappedPresenter's 3px WS_DLGFRAME border
+        // never leaks as a white rim around the dark-mode HUD.
+        int x0 = 0, y0 = 0, x1 = width, y1 = height;
+        if (GetWindowRect(hwnd, out var wr) && GetClientRect(hwnd, out var cr))
+        {
+            var origin = new PointInt32(0, 0);
+            if (ClientToScreen(hwnd, ref origin))
+            {
+                int cw = cr.Right - cr.Left;
+                int ch = cr.Bottom - cr.Top;
+                if (cw > 0 && ch > 0)
+                {
+                    x0 = Math.Max(0, origin.X - wr.Left);
+                    y0 = Math.Max(0, origin.Y - wr.Top);
+                    x1 = x0 + cw;
+                    y1 = y0 + ch;
+                }
+            }
+        }
+        var region = CreateRoundRectRgn(x0, y0, x1 + 1, y1 + 1, diameter, diameter);
         if (region != 0 && SetWindowRgn(hwnd, region, true) == 0) DeleteObject(region);
         SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x33); // no activate, no move/size, frame changed
     }
