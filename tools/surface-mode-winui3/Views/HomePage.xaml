@@ -12,6 +12,8 @@
      <TextBlock x:Name="DisplayInfo" Style="{StaticResource Note}"/>
      <Grid x:Name="Resolution"/>
      <Grid x:Name="RefreshRate"/>
+     <TextBlock Text="非 3:2 分辨率画面填充" FontWeight="SemiBold"/>
+     <Grid x:Name="Scaling"/>
      <TextBlock Text="外接显示器" FontWeight="SemiBold"/>
      <Grid x:Name="Output"/>
      <TextBlock Text="主屏旋转" FontWeight="SemiBold"/>

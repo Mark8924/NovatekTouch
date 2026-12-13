@@ -29,6 +29,8 @@ Size(typeof(HardwareBackend), "HIDP_CAPS", 64);
 Size(typeof(HardwareBackend), "LOGFONTW", 92);
 Size(typeof(HardwareBackend), "ICONMETRICSW", 108);
 Size(typeof(HardwareBackend), "DEVMODE", 220);
+Size(typeof(HardwareBackend), "D3DKMT_OPENADAPTERFROMHDC", 24);
+Size(typeof(HardwareBackend), "D3DKMT_ESCAPE", 32);
 Size(typeof(TelemetryBackend), "FILETIME", 8);
 Size(typeof(TelemetryBackend), "MEMORYSTATUSEX", 64);
 Size(typeof(TelemetryBackend), "SYSTEM_BATTERY_STATE", 32);

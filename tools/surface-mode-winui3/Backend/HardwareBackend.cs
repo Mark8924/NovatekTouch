@@ -962,6 +962,23 @@ internal sealed class HardwareBackend {
             Console.WriteLine("OGL_SET_OK mode={0}", useNative ? "freedreno" : "zink");
             return 0;
         }
+        if (args.Length >= 1 && args[0].Equals("--stretch-status", StringComparison.OrdinalIgnoreCase)) {
+            bool online = TryQueryPanelStretchFill(out bool stretch);
+            if (!online) stretch = LoadSavedPanelStretchFill();
+            Console.WriteLine("STRETCH_OK stretch={0} online={1}", stretch ? 1 : 0, online ? 1 : 0);
+            return 0;
+        }
+        if (args.Length >= 2 && args[0].Equals("--stretch-fill", StringComparison.OrdinalIgnoreCase)) {
+            string mode = args[1].Trim().ToLowerInvariant();
+            bool stretch = (mode == "1" || mode == "on" || mode == "true" || mode == "stretch");
+            string err = SetPanelStretchFill(stretch);
+            if (err != null) {
+                Console.Error.WriteLine(err);
+                return 1;
+            }
+            Console.WriteLine("STRETCH_SET_OK stretch={0}", stretch ? 1 : 0);
+            return 0;
+        }
         if (args.Length >= 1 && args[0].Equals("--status", StringComparison.OrdinalIgnoreCase)) {
             int saved = LoadSavedMode();
             int drvMode; byte flags; ushort q12;
@@ -1260,7 +1277,135 @@ internal sealed class HardwareBackend {
         return result == 0 ? null : $"无法切换显示模式，请检查显示器连接和支持的模式（{result}）";
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct D3DKMT_OPENADAPTERFROMHDC {
+        public IntPtr hDc;
+        public uint hAdapter;
+        public uint AdapterLuidLow;
+        public int AdapterLuidHigh;
+        public uint VidPnSourceId;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct D3DKMT_CLOSEADAPTER {
+        public uint hAdapter;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct D3DKMT_ESCAPE {
+        public uint hAdapter;
+        public uint hDevice;
+        public int Type;
+        public uint Flags;
+        public IntPtr pPrivateDriverData;
+        public uint PrivateDriverDataSize;
+        public uint hContext;
+    }
+
+    [DllImport("gdi32.dll")]
+    static extern int D3DKMTOpenAdapterFromHdc(ref D3DKMT_OPENADAPTERFROMHDC data);
+
+    [DllImport("gdi32.dll")]
+    static extern int D3DKMTCloseAdapter(ref D3DKMT_CLOSEADAPTER data);
+
+    [DllImport("gdi32.dll")]
+    static extern int D3DKMTEscape(ref D3DKMT_ESCAPE data);
+
+    [DllImport("user32.dll")]
+    static extern IntPtr GetDC(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    static extern int ReleaseDC(IntPtr hWnd, IntPtr hDc);
+
+    [DllImport("user32.dll")]
+    static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
+
+    const uint TopazEscMagic = 0x55504754u;
+    const uint TopazNrPanelScaling = 0x1008u;
+    const int TopazEscStructSize = 16 + 1024;
+    const string RegAdrenoParams = @"SYSTEM\CurrentControlSet\Services\Adreno740\Parameters";
+    const string RegPanelStretch = "PanelStretchFill";
+
+    static bool TryPanelScalingEscape(uint op, bool setStretch, bool persist, out bool curStretch) {
+        curStretch = false;
+        IntPtr hdc = GetDC(IntPtr.Zero);
+        if (hdc == IntPtr.Zero) return false;
+        uint hAdapter = 0;
+        IntPtr buf = IntPtr.Zero;
+        try {
+            var oa = new D3DKMT_OPENADAPTERFROMHDC { hDc = hdc };
+            if (D3DKMTOpenAdapterFromHdc(ref oa) != 0 || oa.hAdapter == 0) return false;
+            hAdapter = oa.hAdapter;
+
+            buf = Marshal.AllocHGlobal(TopazEscStructSize);
+            byte[] zeros = new byte[TopazEscStructSize];
+            Marshal.Copy(zeros, 0, buf, TopazEscStructSize);
+            Marshal.WriteInt32(buf, 0, unchecked((int)TopazEscMagic));
+            Marshal.WriteInt32(buf, 4, unchecked((int)TopazNrPanelScaling));
+            Marshal.WriteInt32(buf, 8, 16);
+            Marshal.WriteInt32(buf, 12, -1);
+            Marshal.WriteInt32(buf, 16, unchecked((int)op));
+            Marshal.WriteInt32(buf, 20, setStretch ? 1 : 0);
+            Marshal.WriteInt32(buf, 24, persist ? 1 : 0);
+            Marshal.WriteInt32(buf, 28, 0);
+
+            var esc = new D3DKMT_ESCAPE {
+                hAdapter = hAdapter,
+                hDevice = 0,
+                Type = 0,
+                Flags = 0,
+                pPrivateDriverData = buf,
+                PrivateDriverDataSize = (uint)TopazEscStructSize,
+                hContext = 0
+            };
+            if (D3DKMTEscape(ref esc) != 0) return false;
+            if (Marshal.ReadInt32(buf, 12) != 0) return false;
+            curStretch = Marshal.ReadInt32(buf, 20) != 0;
+            return true;
+        } catch {
+            return false;
+        } finally {
+            if (buf != IntPtr.Zero) Marshal.FreeHGlobal(buf);
+            if (hAdapter != 0) {
+                var ca = new D3DKMT_CLOSEADAPTER { hAdapter = hAdapter };
+                try { D3DKMTCloseAdapter(ref ca); } catch { }
+            }
+            ReleaseDC(IntPtr.Zero, hdc);
+        }
+    }
+
+    internal static bool TryQueryPanelStretchFill(out bool stretch) =>
+        TryPanelScalingEscape(0u, false, false, out stretch);
+
+    internal static bool LoadSavedPanelStretchFill() {
+        try {
+            using (var k = Registry.LocalMachine.OpenSubKey(RegAdrenoParams, false)) {
+                if (k != null) {
+                    object v = k.GetValue(RegPanelStretch);
+                    if (v is int iv) return iv != 0;
+                }
+            }
+        } catch { }
+        return false;
+    }
+
+    internal static string SetPanelStretchFill(bool stretch) {
+        if (TryPanelScalingEscape(1u, stretch, true, out _)) {
+            RedrawWindow(IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0x0085u);
+            return null;
+        }
+        try {
+            using (var k = Registry.LocalMachine.CreateSubKey(RegAdrenoParams)) {
+                k?.SetValue(RegPanelStretch, stretch ? 1 : 0, RegistryValueKind.DWord);
+            }
+            return "已保存设置，请更新 Adreno740 v2.18.16.0+ 驱动以实时生效";
+        } catch {
+            return "未检测到 Adreno740 v2.18.16.0+ 驱动，无法切换拉伸模式";
+        }
+    }
+
     internal sealed record State(int Width, int Height, int Rate, int Rotation, int TopologyIndex,
+        bool StretchFill,
         int Tier, bool PerfOnline, int Mode, string Surface, int Area, bool HighResponse,
         int Middle, int Lower, int Backlight, bool Attached, int Posture, string PostureName,
         ShengGraphicsCompat.OpenGlEngineState Graphics);
@@ -1320,7 +1465,8 @@ internal sealed class HardwareBackend {
         string surface = ok ? EmitModeLabel(flags & 15) : "等待 NovatekTouch 驱动";
         if (ok && (flags & 0x20) != 0)
             surface += $"   有效区 {mmX * area / 100:F1} × {mmY * area / 100:F1} mm";
-        return new(w, h, dm.dmDisplayFrequency, dm.dmDisplayOrientation, Topology(), tier, online,
+        bool stretch = TryQueryPanelStretchFill(out bool liveStretch) ? liveStretch : LoadSavedPanelStretchFill();
+        return new(w, h, dm.dmDisplayFrequency, dm.dmDisplayOrientation, Topology(), stretch, tier, online,
             mode, surface, area, LoadSavedTouchHighResp(),
             LoadPenButtonAction(RegPenMiddle, PenActionBarrel), LoadPenButtonAction(RegPenLower, PenActionShortcut),
             brightness, attached, policy, PostureStateLabel(slate), ShengGraphicsCompat.CompatManager.ReadOpenGlState());
