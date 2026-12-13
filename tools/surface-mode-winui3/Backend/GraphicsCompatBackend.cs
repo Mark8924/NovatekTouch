@@ -290,11 +290,34 @@ public class OpenGlEngineState {
     public string CurrentOgl32;
     public bool HasNativeFreedreno64;
     public bool HasNativeFreedreno32;
+    public bool HasDispatcher;
+    public bool UsesDispatcher;
+    public string DispatcherEngine;
 
     public bool IsNativeFreedrenoActive {
         get {
+            if (UsesDispatcher) {
+                return string.Equals(DispatcherEngine, "freedreno", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(DispatcherEngine, "native", StringComparison.OrdinalIgnoreCase);
+            }
             return !string.IsNullOrEmpty(CurrentOgl64)
                 && CurrentOgl64.IndexOf("freedreno", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+    }
+
+    public string EffectiveOgl64 {
+        get {
+            if (!UsesDispatcher) return CurrentOgl64 ?? "";
+            return IsNativeFreedrenoActive ? CompatManager.NativeOgl64Name : CompatManager.ZinkBackend64Name;
+        }
+    }
+
+    public string EffectiveOgl32 {
+        get {
+            if (!UsesDispatcher) return CurrentOgl32 ?? "";
+            return (IsNativeFreedrenoActive && HasNativeFreedreno32)
+                ? CompatManager.NativeOgl32Name
+                : CompatManager.ZinkBackend32Name;
         }
     }
 }
@@ -307,8 +330,58 @@ public static class CompatManager {
     public const string NativeOgl32Name = "adreno740_ogl_freedreno_x86.dll";
     public const string ZinkOgl64Name = "adreno740_ogl.dll";
     public const string ZinkOgl32Name = "adreno740_ogl_x86.dll";
+    public const string ZinkBackend64Name = "adreno740_ogl_zink.dll";
+    public const string ZinkBackend32Name = "adreno740_ogl_zink_x86.dll";
+    public const string OpenGlSettingsKey = @"Software\WinSheng\OpenGL";
     const string DisplayClassKey = @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
     const string ControlVideoKey = @"SYSTEM\CurrentControlSet\Control\Video";
+
+    static string ReadDispatcherEnginePref() {
+        RegistryHive[] hives = new RegistryHive[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine };
+        for (int i = 0; i < hives.Length; i++) {
+            try {
+                using (RegistryKey root = RegistryKey.OpenBaseKey(hives[i], RegistryView.Registry64))
+                using (RegistryKey key = root.OpenSubKey(OpenGlSettingsKey, false)) {
+                    if (key == null) continue;
+                    string val = key.GetValue("Engine") as string;
+                    if (string.Equals(val, "freedreno", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(val, "native", StringComparison.OrdinalIgnoreCase)) {
+                        return "freedreno";
+                    }
+                    if (string.Equals(val, "zink", StringComparison.OrdinalIgnoreCase)) {
+                        return "zink";
+                    }
+                }
+            } catch {}
+        }
+        return "zink";
+    }
+
+    static bool WriteDispatcherEnginePref(bool useNativeFreedreno, out string error) {
+        error = null;
+        string val = useNativeFreedreno ? "freedreno" : "zink";
+        try {
+            using (RegistryKey root = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64))
+            using (RegistryKey key = root.CreateSubKey(OpenGlSettingsKey)) {
+                if (key == null) {
+                    error = "无法写入当前用户 OpenGL 引擎配置。";
+                    return false;
+                }
+                key.SetValue("Engine", val, RegistryValueKind.String);
+            }
+        } catch (Exception ex) {
+            error = "写入 OpenGL 引擎配置失败: " + ex.Message;
+            return false;
+        }
+        // Best-effort mirror to HKLM so elevated apps share the same default; never fail if non-admin.
+        try {
+            using (RegistryKey root = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            using (RegistryKey key = root.CreateSubKey(OpenGlSettingsKey)) {
+                if (key != null) key.SetValue("Engine", val, RegistryValueKind.String);
+            }
+        } catch {}
+        return true;
+    }
 
     static void WriteOglDriverValues(RegistryKey key, string target64, string target32) {
         if (key == null) return;
@@ -322,6 +395,66 @@ public static class CompatManager {
 
         if (k32 == RegistryValueKind.MultiString) key.SetValue("OpenGLDriverNameWoW", new string[] { target32 }, RegistryValueKind.MultiString);
         else key.SetValue("OpenGLDriverNameWoW", target32, RegistryValueKind.String);
+    }
+
+    static bool WriteAdapterOglRegistry(string adapterKeyPath, string target64, string target32, out string error) {
+        error = null;
+        try {
+            using (RegistryKey sub = Registry.LocalMachine.OpenSubKey(adapterKeyPath, true)) {
+                if (sub == null) {
+                    error = "无法以写入模式打开显示驱动注册表项。";
+                    return false;
+                }
+                WriteOglDriverValues(sub, target64, target32);
+            }
+
+            // Windows WDDM caches OpenGLDriverName under Control\Video\{GUID}\0000..000N
+            // as well as Control\Class\{4d36e968...}\0000; update every matching Adreno subkey.
+            try {
+                using (RegistryKey videoRoot = Registry.LocalMachine.OpenSubKey(ControlVideoKey, false)) {
+                    if (videoRoot != null) {
+                        string[] guids = videoRoot.GetSubKeyNames();
+                        for (int i = 0; i < guids.Length; i++) {
+                            using (RegistryKey guidKey = videoRoot.OpenSubKey(guids[i], false)) {
+                                if (guidKey == null) continue;
+                                string[] heads = guidKey.GetSubKeyNames();
+                                for (int j = 0; j < heads.Length; j++) {
+                                    if (heads[j].Length != 4) continue;
+                                    string headPath = ControlVideoKey + "\\" + guids[i] + "\\" + heads[j];
+                                    bool isAdrenoHead = false;
+                                    try {
+                                        using (RegistryKey ro = Registry.LocalMachine.OpenSubKey(headPath, false)) {
+                                            if (ro != null) {
+                                                string cur64 = ReadRegStringOrMulti(ro.GetValue("OpenGLDriverName"));
+                                                string chip = ro.GetValue("HardwareInformation.ChipType") as string;
+                                                if ((!string.IsNullOrEmpty(cur64) && cur64.IndexOf("adreno740_ogl", StringComparison.OrdinalIgnoreCase) >= 0)
+                                                    || (!string.IsNullOrEmpty(chip) && chip.IndexOf("Adreno", StringComparison.OrdinalIgnoreCase) >= 0)) {
+                                                    isAdrenoHead = true;
+                                                }
+                                            }
+                                        }
+                                    } catch {}
+                                    if (!isAdrenoHead) continue;
+                                    try {
+                                        using (RegistryKey rw = Registry.LocalMachine.OpenSubKey(headPath, true)) {
+                                            WriteOglDriverValues(rw, target64, target32);
+                                        }
+                                    } catch {}
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch {}
+
+            return true;
+        } catch (UnauthorizedAccessException) {
+            error = "NEED_ADMIN";
+            return false;
+        } catch (Exception ex) {
+            error = "写入 OpenGL 注册表失败: " + ex.Message;
+            return false;
+        }
     }
 
     public static string GetModeLabel(CompatMode mode) {
@@ -372,6 +505,8 @@ public static class CompatManager {
         string wow64 = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "SysWOW64");
         st.HasNativeFreedreno64 = File.Exists(Path.Combine(sys32, NativeOgl64Name));
         st.HasNativeFreedreno32 = File.Exists(Path.Combine(wow64, NativeOgl32Name));
+        st.HasDispatcher = File.Exists(Path.Combine(sys32, ZinkBackend64Name));
+        st.DispatcherEngine = ReadDispatcherEnginePref();
 
         try {
             using (RegistryKey cls = Registry.LocalMachine.OpenSubKey(DisplayClassKey, false)) {
@@ -393,6 +528,10 @@ public static class CompatManager {
                 }
             }
         } catch {}
+
+        st.UsesDispatcher = st.HasDispatcher
+            && (string.IsNullOrEmpty(st.CurrentOgl64)
+                || string.Equals(Path.GetFileName(st.CurrentOgl64.Trim()), ZinkOgl64Name, StringComparison.OrdinalIgnoreCase));
         return st;
     }
 
@@ -416,67 +555,23 @@ public static class CompatManager {
             error = "尚未安装原生 Freedreno OpenGL 驱动文件（System32\\" + NativeOgl64Name + "）。";
             return false;
         }
-        string target64 = useNativeFreedreno ? NativeOgl64Name : ZinkOgl64Name;
-        string target32 = (useNativeFreedreno && st.HasNativeFreedreno32) ? NativeOgl32Name : ZinkOgl32Name;
-        try {
-            using (RegistryKey sub = Registry.LocalMachine.OpenSubKey(st.AdapterKeyPath, true)) {
-                if (sub == null) {
-                    error = "无法以写入模式打开显示驱动注册表项。";
+        if (st.HasDispatcher) {
+            if (!WriteDispatcherEnginePref(useNativeFreedreno, out error)) {
+                return false;
+            }
+            // If an older driver install left OpenGLDriverName pointing directly at
+            // adreno740_ogl_freedreno.dll instead of the dispatcher adreno740_ogl.dll,
+            // restore it to the dispatcher so future switches are instant without UAC.
+            if (!st.UsesDispatcher) {
+                if (!WriteAdapterOglRegistry(st.AdapterKeyPath, ZinkOgl64Name, ZinkOgl32Name, out error)) {
                     return false;
                 }
-                WriteOglDriverValues(sub, target64, target32);
             }
-
-            // Windows WDDM caches OpenGLDriverName under Control\Video\{GUID}\0000..000N
-            // as well as Control\Class\{4d36e968...}\0000; update every matching Adreno subkey.
-            try {
-                using (RegistryKey videoRoot = Registry.LocalMachine.OpenSubKey(ControlVideoKey, false)) {
-                    if (videoRoot != null) {
-                        string[] guids = videoRoot.GetSubKeyNames();
-                        for (int i = 0; i < guids.Length; i++) {
-                            using (RegistryKey guidKey = videoRoot.OpenSubKey(guids[i], false)) {
-                                if (guidKey == null) continue;
-                                string[] heads = guidKey.GetSubKeyNames();
-                                for (int j = 0; j < heads.Length; j++) {
-                                    if (heads[j].Length != 4) continue;
-                                    string headPath = ControlVideoKey + "\\" + guids[i] + "\\" + heads[j];
-                                    bool isAdrenoHead = false;
-                                    try {
-                                        using (RegistryKey ro = Registry.LocalMachine.OpenSubKey(headPath, false)) {
-                                            if (ro != null) {
-                                                string cur64 = ReadRegStringOrMulti(ro.GetValue("OpenGLDriverName"));
-                                                string chip = ro.GetValue("HardwareInformation.ChipType") as string;
-                                                if ((!string.IsNullOrEmpty(cur64) && cur64.IndexOf("adreno740_ogl", StringComparison.OrdinalIgnoreCase) >= 0)
-                                                    || (!string.IsNullOrEmpty(chip) && chip.IndexOf("Adreno", StringComparison.OrdinalIgnoreCase) >= 0)) {
-                                                    isAdrenoHead = true;
-                                                }
-                                            }
-                                        }
-                                    } catch {}
-                                    if (!isAdrenoHead) continue;
-                                    try {
-                                        using (RegistryKey rw = Registry.LocalMachine.OpenSubKey(headPath, true)) {
-                                            WriteOglDriverValues(rw, target64, target32);
-                                        }
-                                    } catch {}
-                                }
-                            }
-                        }
-                    }
-                }
-            } catch {}
-
-            // Do NOT call pnputil /restart-device ACPI\QCOM0740\0 here: restarting the Adreno 740
-            // DSI display adapter blanks the panel until a power-button cycle and tears down WinUI 3
-            // with DXGI_ERROR_DEVICE_REMOVED. Changes apply cleanly on the next reboot.
             return true;
-        } catch (UnauthorizedAccessException) {
-            error = "NEED_ADMIN";
-            return false;
-        } catch (Exception ex) {
-            error = "写入 OpenGL 注册表失败: " + ex.Message;
-            return false;
         }
+        string target64 = useNativeFreedreno ? NativeOgl64Name : ZinkOgl64Name;
+        string target32 = (useNativeFreedreno && st.HasNativeFreedreno32) ? NativeOgl32Name : ZinkOgl32Name;
+        return WriteAdapterOglRegistry(st.AdapterKeyPath, target64, target32, out error);
     }
 
     static string GetConfigFile() {

@@ -297,11 +297,25 @@ public class OpenGlEngineState {
     public string CurrentOgl32;
     public bool HasNativeFreedreno64;
     public bool HasNativeFreedreno32;
+    public bool HasDispatcher;
+    public bool UsesDispatcher;
+    public string DispatcherEngine;
 
     public bool IsNativeFreedrenoActive {
         get {
+            if (UsesDispatcher) {
+                return string.Equals(DispatcherEngine, "freedreno", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(DispatcherEngine, "native", StringComparison.OrdinalIgnoreCase);
+            }
             return !string.IsNullOrEmpty(CurrentOgl64)
                 && CurrentOgl64.IndexOf("freedreno", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+    }
+
+    public string EffectiveOgl64 {
+        get {
+            if (!UsesDispatcher) return CurrentOgl64 ?? "";
+            return IsNativeFreedrenoActive ? CompatManager.NativeOgl64Name : CompatManager.ZinkBackend64Name;
         }
     }
 }
@@ -314,8 +328,57 @@ public static class CompatManager {
     public const string NativeOgl32Name = "adreno740_ogl_freedreno_x86.dll";
     public const string ZinkOgl64Name = "adreno740_ogl.dll";
     public const string ZinkOgl32Name = "adreno740_ogl_x86.dll";
+    public const string ZinkBackend64Name = "adreno740_ogl_zink.dll";
+    public const string ZinkBackend32Name = "adreno740_ogl_zink_x86.dll";
+    public const string OpenGlSettingsKey = @"Software\WinSheng\OpenGL";
     const string DisplayClassKey = @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
     const string ControlVideoKey = @"SYSTEM\CurrentControlSet\Control\Video";
+
+    static string ReadDispatcherEnginePref() {
+        RegistryHive[] hives = new RegistryHive[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine };
+        for (int i = 0; i < hives.Length; i++) {
+            try {
+                using (RegistryKey root = RegistryKey.OpenBaseKey(hives[i], RegistryView.Registry64))
+                using (RegistryKey key = root.OpenSubKey(OpenGlSettingsKey, false)) {
+                    if (key == null) continue;
+                    string val = key.GetValue("Engine") as string;
+                    if (string.Equals(val, "freedreno", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(val, "native", StringComparison.OrdinalIgnoreCase)) {
+                        return "freedreno";
+                    }
+                    if (string.Equals(val, "zink", StringComparison.OrdinalIgnoreCase)) {
+                        return "zink";
+                    }
+                }
+            } catch {}
+        }
+        return "zink";
+    }
+
+    static bool WriteDispatcherEnginePref(bool useNativeFreedreno, out string error) {
+        error = null;
+        string val = useNativeFreedreno ? "freedreno" : "zink";
+        try {
+            using (RegistryKey root = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64))
+            using (RegistryKey key = root.CreateSubKey(OpenGlSettingsKey)) {
+                if (key == null) {
+                    error = "无法写入当前用户 OpenGL 引擎配置。";
+                    return false;
+                }
+                key.SetValue("Engine", val, RegistryValueKind.String);
+            }
+        } catch (Exception ex) {
+            error = "写入 OpenGL 引擎配置失败: " + ex.Message;
+            return false;
+        }
+        try {
+            using (RegistryKey root = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            using (RegistryKey key = root.CreateSubKey(OpenGlSettingsKey)) {
+                if (key != null) key.SetValue("Engine", val, RegistryValueKind.String);
+            }
+        } catch {}
+        return true;
+    }
 
     static void WriteOglDriverValues(RegistryKey key, string target64, string target32) {
         if (key == null) return;
@@ -403,6 +466,8 @@ public static class CompatManager {
         string wow64 = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "SysWOW64");
         st.HasNativeFreedreno64 = File.Exists(Path.Combine(sys32, NativeOgl64Name));
         st.HasNativeFreedreno32 = File.Exists(Path.Combine(wow64, NativeOgl32Name));
+        st.HasDispatcher = File.Exists(Path.Combine(sys32, ZinkBackend64Name));
+        st.DispatcherEngine = ReadDispatcherEnginePref();
 
         try {
             using (RegistryKey cls = Registry.LocalMachine.OpenSubKey(DisplayClassKey, false)) {
@@ -424,6 +489,9 @@ public static class CompatManager {
                 }
             }
         } catch {}
+        st.UsesDispatcher = st.HasDispatcher
+            && (string.IsNullOrEmpty(st.CurrentOgl64)
+                || string.Equals(Path.GetFileName(st.CurrentOgl64.Trim()), ZinkOgl64Name, StringComparison.OrdinalIgnoreCase));
         return st;
     }
 
@@ -446,6 +514,16 @@ public static class CompatManager {
         if (useNativeFreedreno && !st.HasNativeFreedreno64) {
             error = "尚未安装原生 Freedreno OpenGL 驱动文件（System32\\" + NativeOgl64Name + "）。";
             return false;
+        }
+        if (st.HasDispatcher) {
+            if (!WriteDispatcherEnginePref(useNativeFreedreno, out error)) {
+                return false;
+            }
+            if (st.UsesDispatcher) {
+                return true;
+            }
+            // One-time restore of OpenGLDriverName to the dispatcher DLL.
+            useNativeFreedreno = false;
         }
         string target64 = useNativeFreedreno ? NativeOgl64Name : ZinkOgl64Name;
         string target32 = (useNativeFreedreno && st.HasNativeFreedreno32) ? NativeOgl32Name : ZinkOgl32Name;
@@ -1348,9 +1426,11 @@ public class GraphicsCompatForm : Form {
         OpenGlEngineState st = CompatManager.ReadOpenGlState();
         bool nativeActive = st.IsNativeFreedrenoActive;
         string modeDesc = nativeActive ? "原生 Freedreno" : "Zink 转译";
-        string dll64 = string.IsNullOrEmpty(st.CurrentOgl64) ? "未检测到" : st.CurrentOgl64;
+        string dll64 = string.IsNullOrEmpty(st.EffectiveOgl64) ? "未检测到" : st.EffectiveOgl64;
         if (!st.HasNativeFreedreno64) {
             lblOglStatus.Text = string.Format("当前: {0} ({1})，原生 Freedreno 未安装", modeDesc, dll64);
+        } else if (st.UsesDispatcher) {
+            lblOglStatus.Text = string.Format("当前: {0} ({1})，免重启即时生效", modeDesc, dll64);
         } else {
             lblOglStatus.Text = string.Format("当前: {0} ({1})，切换后重启平板生效", modeDesc, dll64);
         }
@@ -1362,9 +1442,16 @@ public class GraphicsCompatForm : Form {
         string err;
         if (CompatManager.TrySetOpenGlEngine(useNative, out err)) {
             RefreshOpenGlCard();
-            SetStatus(useNative
-                ? "已切换为「原生 Freedreno（实验性）」，重启平板后生效"
-                : "已恢复为「Zink 转译（默认）」，重启平板后生效", false);
+            OpenGlEngineState after = CompatManager.ReadOpenGlState();
+            if (after.UsesDispatcher) {
+                SetStatus(useNative
+                    ? "已立即切换为「原生 Freedreno」，重新启动游戏即可生效（无需重启平板）"
+                    : "已立即切换为「Zink 转译（默认）」，重新启动游戏即可生效（无需重启平板）", false);
+            } else {
+                SetStatus(useNative
+                    ? "已切换为「原生 Freedreno（实验性）」，重启平板后生效"
+                    : "已恢复为「Zink 转译（默认）」，重启平板后生效", false);
+            }
             return;
         }
         if (err == "NEED_ADMIN") {
