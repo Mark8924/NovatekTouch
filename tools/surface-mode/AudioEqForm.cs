@@ -62,19 +62,19 @@ public class EqProfile {
     public EqBand[] Bands;
 
     public EqProfile() {
-        Name = "PixelOS 原厂均衡";
+        Name = "默认";
         PresetId = 0;
         Active = true;
-        TweeterTrimDb = 6;
+        TweeterTrimDb = 0;
         AutoPreGain = true;
-        ManualPreGainDb = -1.25;
+        ManualPreGainDb = -2.16;
         SoftLimiter = true;
-        LoudnessEnabled = true;
-        LoudnessLevel = 7;
-        VbassEnabled = true;
+        LoudnessEnabled = false;
+        LoudnessLevel = 6;
+        VbassEnabled = false;
         VbassLevel = 5;
-        WideEnabled = true;
-        WideLevel = 4;
+        WideEnabled = false;
+        WideLevel = 5;
         Bands = new EqBand[10];
     }
 
@@ -337,9 +337,9 @@ public static class EqEngine {
         if (p == null || !p.Active || !p.LoudnessEnabled || p.LoudnessLevel <= 0) return 0.0;
         double comp = ComputeLoudnessFactor(volDb);
         double lvl = Math.Max(1, Math.Min(10, p.LoudnessLevel)) / 10.0;
-        double gLow = 1.45 * comp * lvl;
-        double gMid = -(0.08 + (1.0 - comp) * 0.23) * lvl;
-        double gAir = 0.41 * comp * lvl;
+        double gLow = 0.95 * comp * lvl;
+        double gMid = -(0.03 + (1.0 - comp) * 0.11) * lvl;
+        double gAir = 0.38 * comp * lvl;
 
         double rL, iL, rM, iM, rA, iA;
         EvalBiquadComplex(1304826.0 / QScale, 0.0, -1304826.0 / QScale, -265799241.0 / QScale, 131608076.0 / QScale, freqHz, out rL, out iL);
@@ -569,148 +569,55 @@ public static class EqEngine {
         }
     }
 
-    public static string GetPresetNameById(uint id) {
-        switch (id) {
-            case 0: return "PixelOS 原厂均衡 + 等响";
-            case 1: return "流行人声";
-            case 2: return "音游清脆";
-            case 3: return "影院低音";
-            case 4: return "柔和护耳";
-            case 5: return "原始直出 (Bypass)";
-            case 6: return "Hi-Fi 音响等响";
-            default: return "自定义";
+    public static bool TryResetInDriver(out EqProfile profile, out string err) {
+        profile = null;
+        err = null;
+        IntPtr h = CreateFile(@"\\.\WinShengAudioEq", GenericRead | GenericWrite, FileShareReadWrite, IntPtr.Zero, OpenExisting, 0U, IntPtr.Zero);
+        if (h == IntPtr.Zero || h == new IntPtr(-1)) {
+            err = "未检测到 QcomAudio 实时调音接口（code=" + Marshal.GetLastWin32Error() + "）";
+            return false;
         }
+        try {
+            byte[] outBuf = new byte[BlobSize];
+            int ret = 0;
+            if (!DeviceIoControl(h, IoctlResetEq, null, 0, outBuf, outBuf.Length, out ret, IntPtr.Zero) || ret < BlobSize) {
+                err = "重置驱动默认 EQ 失败（code=" + Marshal.GetLastWin32Error() + "）";
+                return false;
+            }
+            profile = DeserializeBlob(outBuf);
+            return profile != null;
+        } finally {
+            CloseHandle(h);
+        }
+    }
+
+    public static string GetPresetNameById(uint id) {
+        return id == 0U ? "默认" : "自定义";
     }
 
     public static EqProfile BuildPreset(uint id) {
         var p = new EqProfile();
-        p.PresetId = id;
-        p.Name = GetPresetNameById(id);
-        p.Active = (id != 5U);
+        p.PresetId = (id == 0U) ? 0U : 255U;
+        p.Name = GetPresetNameById(p.PresetId);
+        p.Active = true;
         p.AutoPreGain = true;
         p.SoftLimiter = true;
-
-        switch (id) {
-            case 0:
-                p.TweeterTrimDb = 6;
-                p.LoudnessEnabled = true; p.LoudnessLevel = 7;
-                p.VbassEnabled = true; p.VbassLevel = 5;
-                p.WideEnabled = true; p.WideLevel = 4;
-                p.Bands = new EqBand[] {
-                    new EqBand(EqFilterType.HighPass,  true,    70,  0.0, 0.71),
-                    new EqBand(EqFilterType.Peaking,   true,   190,  2.0, 0.90),
-                    new EqBand(EqFilterType.Peaking,   true,   520, -6.0, 1.10),
-                    new EqBand(EqFilterType.Peaking,   true,  4600, -2.5, 1.40),
-                    new EqBand(EqFilterType.Peaking,   true,  9000, -5.0, 1.50),
-                    new EqBand(EqFilterType.HighShelf, true,  7800, -6.0, 0.75),
-                    new EqBand(EqFilterType.Peaking,   false,  120,  0.0, 1.00),
-                    new EqBand(EqFilterType.Peaking,   false, 1000,  0.0, 1.00),
-                    new EqBand(EqFilterType.Peaking,   false, 2500,  0.0, 1.00),
-                    new EqBand(EqFilterType.Peaking,   false,14000,  0.0, 1.00)
-                };
-                break;
-            case 1:
-                p.TweeterTrimDb = 5;
-                p.LoudnessEnabled = true; p.LoudnessLevel = 6;
-                p.VbassEnabled = true; p.VbassLevel = 3;
-                p.WideEnabled = true; p.WideLevel = 3;
-                p.Bands = new EqBand[] {
-                    new EqBand(EqFilterType.HighPass,  true,    75,  0.0, 0.71),
-                    new EqBand(EqFilterType.Peaking,   true,   180,  1.5, 0.90),
-                    new EqBand(EqFilterType.Peaking,   true,   520, -6.5, 1.10),
-                    new EqBand(EqFilterType.Peaking,   true,  1800,  2.2, 1.10),
-                    new EqBand(EqFilterType.Peaking,   true,  3200,  1.5, 1.30),
-                    new EqBand(EqFilterType.Peaking,   true,  5200, -3.0, 1.50),
-                    new EqBand(EqFilterType.Peaking,   true,  9000, -5.5, 1.50),
-                    new EqBand(EqFilterType.HighShelf, true,  8000, -5.5, 0.75),
-                    new EqBand(EqFilterType.Peaking,   false,  120,  0.0, 1.00),
-                    new EqBand(EqFilterType.Peaking,   false,14000,  0.0, 1.00)
-                };
-                break;
-            case 2:
-                p.TweeterTrimDb = 4;
-                p.LoudnessEnabled = true; p.LoudnessLevel = 5;
-                p.VbassEnabled = false; p.VbassLevel = 3;
-                p.WideEnabled = false; p.WideLevel = 2;
-                p.Bands = new EqBand[] {
-                    new EqBand(EqFilterType.HighPass,  true,    80,  0.0, 0.71),
-                    new EqBand(EqFilterType.Peaking,   true,   150,  2.5, 1.00),
-                    new EqBand(EqFilterType.Peaking,   true,   520, -6.0, 1.15),
-                    new EqBand(EqFilterType.Peaking,   true,  2600,  1.8, 1.20),
-                    new EqBand(EqFilterType.Peaking,   true,  5500, -2.0, 1.50),
-                    new EqBand(EqFilterType.Peaking,   true,  9000, -4.5, 1.50),
-                    new EqBand(EqFilterType.HighShelf, true,  9500, -4.0, 0.75),
-                    new EqBand(EqFilterType.Peaking,   false, 1000,  0.0, 1.00),
-                    new EqBand(EqFilterType.Peaking,   false, 4000,  0.0, 1.00),
-                    new EqBand(EqFilterType.Peaking,   false,14000,  0.0, 1.00)
-                };
-                break;
-            case 3:
-                p.TweeterTrimDb = 7;
-                p.LoudnessEnabled = true; p.LoudnessLevel = 8;
-                p.VbassEnabled = true; p.VbassLevel = 8;
-                p.WideEnabled = true; p.WideLevel = 7;
-                p.Bands = new EqBand[] {
-                    new EqBand(EqFilterType.HighPass,  true,    55,  0.0, 0.71),
-                    new EqBand(EqFilterType.LowShelf,  true,   160,  4.0, 0.75),
-                    new EqBand(EqFilterType.Peaking,   true,   500, -6.5, 1.10),
-                    new EqBand(EqFilterType.Peaking,   true,  2000,  1.5, 1.00),
-                    new EqBand(EqFilterType.Peaking,   true,  4800, -3.0, 1.40),
-                    new EqBand(EqFilterType.Peaking,   true,  9000, -5.5, 1.50),
-                    new EqBand(EqFilterType.HighShelf, true,  7500, -6.5, 0.75),
-                    new EqBand(EqFilterType.Peaking,   false,  100,  0.0, 1.00),
-                    new EqBand(EqFilterType.Peaking,   false, 1000,  0.0, 1.00),
-                    new EqBand(EqFilterType.Peaking,   false,14000,  0.0, 1.00)
-                };
-                break;
-            case 4:
-                p.TweeterTrimDb = 8;
-                p.LoudnessEnabled = true; p.LoudnessLevel = 7;
-                p.VbassEnabled = true; p.VbassLevel = 4;
-                p.WideEnabled = true; p.WideLevel = 3;
-                p.Bands = new EqBand[] {
-                    new EqBand(EqFilterType.HighPass,  true,    70,  0.0, 0.71),
-                    new EqBand(EqFilterType.Peaking,   true,   200,  2.0, 0.90),
-                    new EqBand(EqFilterType.Peaking,   true,   520, -6.0, 1.10),
-                    new EqBand(EqFilterType.Peaking,   true,  3500, -2.5, 1.20),
-                    new EqBand(EqFilterType.Peaking,   true,  6500, -4.0, 1.30),
-                    new EqBand(EqFilterType.Peaking,   true,  9000, -6.0, 1.50),
-                    new EqBand(EqFilterType.HighShelf, true,  7000, -7.5, 0.70),
-                    new EqBand(EqFilterType.Peaking,   false, 1000,  0.0, 1.00),
-                    new EqBand(EqFilterType.Peaking,   false, 2200,  0.0, 1.00),
-                    new EqBand(EqFilterType.Peaking,   false,14000,  0.0, 1.00)
-                };
-                break;
-            case 6:
-                // Hi-Fi Bookshelf Speaker Equal-Loudness Preset (Huawei-inspired flagship tablet tuning)
-                p.TweeterTrimDb = 6;
-                p.LoudnessEnabled = true; p.LoudnessLevel = 9;
-                p.VbassEnabled = true; p.VbassLevel = 7;
-                p.WideEnabled = true; p.WideLevel = 6;
-                p.Bands = new EqBand[] {
-                    new EqBand(EqFilterType.HighPass,  true,    62,  0.0, 0.71),
-                    new EqBand(EqFilterType.Peaking,   true,   135,  3.2, 0.85),
-                    new EqBand(EqFilterType.Peaking,   true,   220,  1.8, 1.00),
-                    new EqBand(EqFilterType.Peaking,   true,   540, -5.5, 1.15),
-                    new EqBand(EqFilterType.Peaking,   true,  1600,  1.2, 1.10),
-                    new EqBand(EqFilterType.Peaking,   true,  4800, -2.8, 1.45),
-                    new EqBand(EqFilterType.Peaking,   true,  8800, -4.5, 1.50),
-                    new EqBand(EqFilterType.HighShelf, true,  8200, -5.0, 0.75),
-                    new EqBand(EqFilterType.Peaking,   false, 1000,  0.0, 1.00),
-                    new EqBand(EqFilterType.Peaking,   false,14000,  0.0, 1.00)
-                };
-                break;
-            default:
-                p = BuildPreset(0);
-                p.PresetId = 5;
-                p.Name = GetPresetNameById(5);
-                p.Active = false;
-                p.TweeterTrimDb = 0;
-                p.LoudnessEnabled = false;
-                p.VbassEnabled = false;
-                p.WideEnabled = false;
-                break;
-        }
+        p.TweeterTrimDb = 0;
+        p.LoudnessEnabled = false; p.LoudnessLevel = 6;
+        p.VbassEnabled = false; p.VbassLevel = 5;
+        p.WideEnabled = false; p.WideLevel = 5;
+        p.Bands = new EqBand[] {
+            new EqBand(EqFilterType.HighPass,  true,    42,  0.0, 0.71),
+            new EqBand(EqFilterType.Peaking,   true,   210,  1.5, 1.05),
+            new EqBand(EqFilterType.Peaking,   true,   500, -6.2, 0.90),
+            new EqBand(EqFilterType.Peaking,   true,  2250,  2.5, 1.10),
+            new EqBand(EqFilterType.Peaking,   true,  4688, -2.4, 2.50),
+            new EqBand(EqFilterType.Peaking,   true,  9000, -5.5, 2.00),
+            new EqBand(EqFilterType.HighShelf, true,  8200, -7.2, 0.85),
+            new EqBand(EqFilterType.Peaking,   false,  120,  0.0, 1.00),
+            new EqBand(EqFilterType.Peaking,   false, 1000,  0.0, 1.00),
+            new EqBand(EqFilterType.Peaking,   false,14000,  0.0, 1.00)
+        };
         return p;
     }
 
@@ -2253,16 +2160,14 @@ public class AudioEqForm : Form {
     void RebuildPresetCombo() {
         suppressEvents = true;
         cbPreset.Items.Clear();
-        cbPreset.Items.Add(EqEngine.GetPresetNameById(6)); // Featured: Hi-Fi 音响等响
-        for (uint i = 0; i <= 5; i++) cbPreset.Items.Add(EqEngine.GetPresetNameById(i));
+        cbPreset.Items.Add("默认");
+        cbPreset.Items.Add("自定义");
         foreach (EqProfile cp in customPresets) cbPreset.Items.Add("[自定义] " + cp.Name);
-        if (profile.PresetId == 6) {
+        if (profile.PresetId == 0) {
             cbPreset.SelectedIndex = 0;
-        } else if (profile.PresetId <= 5) {
-            cbPreset.SelectedIndex = 1 + (int)profile.PresetId;
         } else {
             int match = customPresets.FindIndex(x => string.Equals(x.Name, profile.Name, StringComparison.OrdinalIgnoreCase));
-            cbPreset.SelectedIndex = (match >= 0) ? (7 + match) : -1;
+            cbPreset.SelectedIndex = (match >= 0) ? (2 + match) : 1;
         }
         cbPreset.Invalidate();
         suppressEvents = false;
@@ -2368,8 +2273,9 @@ public class AudioEqForm : Form {
         abBypassActive = false;
         profile.Active = true;
         profile.PresetId = 255;
+        profile.Name = "自定义";
         suppressEvents = true;
-        cbPreset.SelectedIndex = -1;
+        cbPreset.SelectedIndex = 1;
         cbPreset.Invalidate();
         suppressEvents = false;
         RefreshAllUi();
@@ -2402,11 +2308,13 @@ public class AudioEqForm : Form {
         abBypassActive = false;
         int idx = cbPreset.SelectedIndex;
         if (idx == 0) {
-            profile = EqEngine.BuildPreset(6);
-        } else if (idx <= 6) {
-            profile = EqEngine.BuildPreset((uint)(idx - 1));
+            OnReset(sender, e);
+            return;
+        } else if (idx == 1) {
+            profile.PresetId = 255;
+            profile.Name = "自定义";
         } else {
-            int cidx = idx - 7;
+            int cidx = idx - 2;
             if (cidx >= 0 && cidx < customPresets.Count) profile = customPresets[cidx].Clone();
         }
         RefreshAllUi();
@@ -2425,7 +2333,7 @@ public class AudioEqForm : Form {
         EqEngine.SaveCustomPresets(customPresets);
         RebuildPresetCombo();
         suppressEvents = true;
-        cbPreset.SelectedIndex = 7 + (existing >= 0 ? existing : customPresets.Count - 1);
+        cbPreset.SelectedIndex = 2 + (existing >= 0 ? existing : customPresets.Count - 1);
         cbPreset.Invalidate();
         suppressEvents = false;
         PushToDriver(true);
@@ -2433,11 +2341,11 @@ public class AudioEqForm : Form {
 
     void OnDeletePreset(object sender, EventArgs e) {
         int idx = cbPreset.SelectedIndex;
-        if (idx < 7) {
+        if (idx < 2) {
             MessageBox.Show(this, "内置预设不可删除，仅可删除自定义预设。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
-        int cidx = idx - 7;
+        int cidx = idx - 2;
         if (cidx >= 0 && cidx < customPresets.Count) {
             customPresets.RemoveAt(cidx);
             EqEngine.SaveCustomPresets(customPresets);
@@ -2476,10 +2384,21 @@ public class AudioEqForm : Form {
 
     void OnReset(object sender, EventArgs e) {
         abBypassActive = false;
-        profile = EqEngine.BuildPreset(0);
-        RebuildPresetCombo();
-        RefreshAllUi();
-        PushToDriver(true);
+        EqProfile drvDef;
+        string err;
+        if (EqEngine.TryResetInDriver(out drvDef, out err)) {
+            profile = drvDef;
+            RebuildPresetCombo();
+            RefreshAllUi();
+            lblStatus.ForeColor = theme.OkText;
+            lblStatus.Text = "已恢复官方默认配置";
+            if (ProfileApplied != null) ProfileApplied(profile.Clone());
+        } else {
+            profile = EqEngine.BuildPreset(0);
+            RebuildPresetCombo();
+            RefreshAllUi();
+            PushToDriver(true);
+        }
     }
 
     void OnToggleAb(object sender, EventArgs e) {

@@ -37,15 +37,34 @@ jobs:
           dotnet publish tools/surface-mode-winui3/ShengControlCenter.csproj -c Release -r win-arm64 -p:Platform=ARM64 -p:SelfContained=true -p:WindowsAppSDKSelfContained=true -p:WindowsPackageType=None -o out/ShengControlCenter-arm64 2>&1 | Tee-Object -FilePath publish.log
           if ($LASTEXITCODE -ne 0) { throw 'Publish failed' }
           if (Select-String -Path publish.log -Pattern '\bwarning\s+[\w\d]+\s*:') { throw 'Publish emitted warnings' }
-      - name: Verify executable PE architecture
+      - name: Prune unused x64 WebView2 leftovers and verify pure ARM64 output
         run: |
-          $exe = 'out/ShengControlCenter-arm64/ShengControlCenter.exe'
+          $outDir = 'out/ShengControlCenter-arm64'
+          Remove-Item -Recurse -Force (Join-Path $outDir 'runtimes\win-x64') -ErrorAction SilentlyContinue
+          $wvCore = Join-Path $outDir 'Microsoft.Web.WebView2.Core.dll'
+          if (Test-Path -LiteralPath $wvCore) { Remove-Item -LiteralPath $wvCore -Force }
+          $exe = Join-Path $outDir 'ShengControlCenter.exe'
           if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Missing $exe" }
           $pe = [IO.File]::ReadAllBytes((Resolve-Path $exe).Path)
           if ([BitConverter]::ToUInt16($pe, 0) -ne 0x5A4D) { throw 'Missing MZ header' }
           $offset = [BitConverter]::ToInt32($pe, 0x3c)
           if ([BitConverter]::ToUInt32($pe, $offset) -ne 0x4550) { throw 'Bad PE signature' }
           if ([BitConverter]::ToUInt16($pe, $offset + 4) -ne 0xAA64) { throw 'Expected PE ARM64' }
+          $x64Hits = @()
+          Get-ChildItem -LiteralPath $outDir -Recurse -File -Include *.exe,*.dll | ForEach-Object {
+            $b = [IO.File]::ReadAllBytes($_.FullName)
+            if ($b.Length -gt 64 -and [BitConverter]::ToUInt16($b, 0) -eq 0x5A4D) {
+              $o = [BitConverter]::ToInt32($b, 0x3c)
+              if ($o + 6 -lt $b.Length -and [BitConverter]::ToUInt32($b, $o) -eq 0x4550) {
+                $m = [BitConverter]::ToUInt16($b, $o + 4)
+                if ($m -eq 0x8664) { $x64Hits += $_.FullName }
+              }
+            }
+          }
+          if ($x64Hits.Count -gt 0) {
+            $x64Hits | ForEach-Object { Write-Error "Unexpected x64 PE in ARM64 publish: $_" }
+            throw "Found $($x64Hits.Count) x64 PE file(s) in ARM64 output"
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: ShengControlCenter-win-arm64

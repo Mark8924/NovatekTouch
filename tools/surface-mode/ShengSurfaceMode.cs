@@ -1253,13 +1253,12 @@ class ShengSurfaceMode : NativeWindow {
 
         var audioTitle = new ToolStripMenuItem("外放音效（6 扬声器）") { Enabled = false };
         menuAudioPreset = new ToolStripMenuItem("音效预设: 检测中...");
-        uint[] presetOrder = new uint[] { 6, 0, 1, 2, 3, 4, 5 };
-        for (int idx = 0; idx < presetOrder.Length; idx++) {
-            uint pid = presetOrder[idx];
-            var it = new ToolStripMenuItem(ShengAudioEq.EqEngine.GetPresetNameById(pid), null, (s, e) => SelectAudioPreset(pid));
-            audioPresetItems[pid] = it;
-            menuAudioPreset.DropDownItems.Add(it);
-        }
+        var itDef = new ToolStripMenuItem("默认", null, (s, e) => SelectAudioPreset(0));
+        audioPresetItems[0] = itDef;
+        menuAudioPreset.DropDownItems.Add(itDef);
+        var itCust = new ToolStripMenuItem("自定义...", null, (s, e) => OpenAudioEqWindow());
+        audioPresetItems[1] = itCust;
+        menuAudioPreset.DropDownItems.Add(itCust);
         itemAudioEq = new ToolStripMenuItem("打开调音台 (10 段 EQ)", null, (s, e) => OpenAudioEqWindow());
 
         var gfxTitle = new ToolStripMenuItem("图形与游戏加速") { Enabled = false };
@@ -1724,14 +1723,11 @@ class ShengSurfaceMode : NativeWindow {
             return;
         }
         string label = p.Active
-            ? string.Format("{0}（高音 -{1}dB）", ShengAudioEq.EqEngine.GetPresetNameById(p.PresetId), p.TweeterTrimDb)
-            : "原始直出 (Bypass)";
+            ? ShengAudioEq.EqEngine.GetPresetNameById(p.PresetId)
+            : "已旁路";
         menuAudioPreset.Text = "音效预设: " + label;
-        for (int i = 0; i < audioPresetItems.Length; i++) {
-            if (audioPresetItems[i] != null) {
-                audioPresetItems[i].Checked = (p.Active ? (p.PresetId == (uint)i) : (i == 5));
-            }
-        }
+        if (audioPresetItems[0] != null) audioPresetItems[0].Checked = (p.Active && p.PresetId == 0U);
+        if (audioPresetItems[1] != null) audioPresetItems[1].Checked = (!p.Active || p.PresetId != 0U);
     }
 
     void SyncPostureMenu(bool enforcePolicy) {

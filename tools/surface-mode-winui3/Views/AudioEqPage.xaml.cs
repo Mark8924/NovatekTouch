@@ -19,7 +19,6 @@ namespace ShengControlCenter;
 public sealed partial class AudioEqPage : Page
 {
     static readonly int[] Centers = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
-    static readonly uint[] PresetIds = [5, 3, 6, 1, 255, 2, 0, 4, 255];
     readonly List<EqProfile> saved = EqEngine.LoadCustomPresets();
     readonly Slider[] sliders = new Slider[10];
     readonly TextBlock[] values = new TextBlock[10];
@@ -41,7 +40,7 @@ public sealed partial class AudioEqPage : Page
             error ??= "无法读取驱动配置，当前为离线预览";
         }
         Status.Text = error ?? "已连接 QcomAudio";
-        presets = new(Presets, ["原声直通", "影院", "音乐", "人声", "澎湃低音", "游戏", "均衡", "柔和", "自定义"], Pick, 3);
+        presets = new(Presets, ["默认", "自定义"], Pick, 2);
         BuildBands();
         Slot.ItemsSource = Enumerable.Range(1, 10).Select(i => $"第 {i} 段").ToArray();
         Slot.SelectedIndex = 0;
@@ -57,7 +56,6 @@ public sealed partial class AudioEqPage : Page
             if (updating) return;
             Flush();
             profile.Active = !Bypass.IsOn;
-            if (profile.Active && profile.PresetId == 5) profile.PresetId = 255;
             Render();
             Write(false);
         };
@@ -117,16 +115,8 @@ public sealed partial class AudioEqPage : Page
 
     void Pick(int i)
     {
-        if (i == 8) { Change(MakeGraphic); return; }
-        var p = EqEngine.BuildPreset(i == 4 ? 3 : PresetIds[i]);
-        if (i == 4)
-        {
-            // A user-space variation of cinema, never redefine a driver preset ID.
-            p.PresetId = 255;
-            p.VbassLevel = 10;
-            p.Name = "澎湃低音";
-        }
-        Apply(p);
+        if (i == 1) { Change(MakeGraphic); return; }
+        Reset(this, null);
     }
 
     void Apply(EqProfile p)
@@ -140,7 +130,23 @@ public sealed partial class AudioEqPage : Page
         Write(true);
     }
 
-    void Reset(object sender, RoutedEventArgs e) => Apply(EqEngine.BuildPreset(0));
+    void Reset(object sender, RoutedEventArgs e)
+    {
+        pending = false;
+        commit.Stop();
+        Saved.SelectedIndex = -1;
+        if (EqEngine.TryResetInDriver(out EqProfile drvDef, out string err))
+        {
+            profile = drvDef;
+            Render();
+            Status.Text = "已恢复官方默认配置";
+        }
+        else
+        {
+            Apply(EqEngine.BuildPreset(0));
+            if (!string.IsNullOrEmpty(err)) Status.Text = err;
+        }
+    }
 
     bool Graphic => profile.Bands.Select((b, i) => b.Type == EqFilterType.Peaking &&
         b.Enabled && b.FreqHz == Centers[i]).All(x => x);
@@ -196,8 +202,7 @@ public sealed partial class AudioEqPage : Page
     {
         updating = true;
         var p = profile;
-        presets.Select(!p.Active ? 0 : p.PresetId == 255 ? p.Name == "澎湃低音" ? 4 : 8 :
-            Array.IndexOf(PresetIds, p.PresetId));
+        presets.Select(p.PresetId == 0 ? 0 : 1);
         Bypass.IsOn = !p.Active;
         Loud.IsOn = LoudLevel.IsEnabled = p.LoudnessEnabled;
         Bass.IsOn = BassLevel.IsEnabled = p.VbassEnabled;

@@ -36,25 +36,26 @@ Size(typeof(TelemetryBackend), "MEMORYSTATUSEX", 64);
 Size(typeof(TelemetryBackend), "SYSTEM_BATTERY_STATE", 32);
 Size(typeof(TelemetryBackend), "MODULEENTRY32W", 1080);
 
-// SHA-256 of SerializeBlob(BuildPreset(id), true) for QcomAudio v2.4.1 tuned presets.
-string[] expected = [
-    "23B52E309B2C771BF6E4FFCC4896A43EC0EEEA7F19C5999E4B8119A01DAD19C2",
-    "CEBCB37858241E13F6244133184EDE2213BCFA0B3E3395BA695D643BE7EB8EC9",
-    "A6B570B4AB2E64FE9A18666E0255D0E10FFFE208616C8CCB61A7A18DF80394CE",
-    "C2DD1EED190A508ECB36A2E17C4E818348AF8B29DCBDC08EFCF39B70E10DE7C7",
-    "561B239AF26C137F90359A2B4D7D8A788580D3F188FEB6558416EB28DDD7F838",
-    "61B1F761E02BEA85C43671BDE37DB3CDC5F16293C44C972C4A09195C20E974C6",
-    "433DB6CF93B6FA73B93D21B89413CE4CC540D45B8C9AF163136F98576CCE2797",
-];
-for (uint i = 0; i < expected.Length; i++)
+// Verify official default EQ preset (QcomAudio v2.4.3+ dax-default.xml 7-stage, 0 dB tweeter trim, DSP effects OFF)
+// and custom readback round-trip across the 312-byte kernel ABI.
 {
-    var profile = EqEngine.BuildPreset(i);
-    byte[] blob = EqEngine.SerializeBlob(profile, true);
-    Check(blob.Length == 312 && Convert.ToHexString(SHA256.HashData(blob)) == expected[i], $"preset {i}");
+    var def = EqEngine.BuildPreset(0);
+    Check(def.PresetId == 0 && def.Name == "默认" && def.Active, "default preset identity");
+    Check(def.TweeterTrimDb == 0 && def.SoftLimiter, "default hardware trim & soft limiter");
+    Check(!def.LoudnessEnabled && !def.VbassEnabled && !def.WideEnabled, "default fabricated DSP effects OFF");
+    byte[] blob = EqEngine.SerializeBlob(def, true);
+    Check(blob.Length == 312, "blob size 312");
     var decoded = EqEngine.DeserializeBlob(blob);
-    Check(decoded.PresetId == i && decoded.Active == (i != 5) && decoded.Bands.Length == 10, "EQ readback");
+    Check(decoded != null && decoded.PresetId == 0 && decoded.Active && decoded.Bands.Length == 10, "default EQ readback");
+    Check(decoded.TweeterTrimDb == 0 && !decoded.LoudnessEnabled && !decoded.VbassEnabled && !decoded.WideEnabled, "default flags readback");
     blob[8] &= 0xfe;
-    Check(blob.AsSpan().SequenceEqual(EqEngine.SerializeBlob(profile, false)), "non-persistent preview");
+    Check(blob.AsSpan().SequenceEqual(EqEngine.SerializeBlob(def, false)), "non-persistent preview");
+
+    var custom = EqEngine.BuildPreset(255);
+    Check(custom.PresetId == 255 && custom.Name == "自定义", "custom preset identity");
+    byte[] cblob = EqEngine.SerializeBlob(custom, true);
+    var cdec = EqEngine.DeserializeBlob(cblob);
+    Check(cdec != null && cdec.PresetId == 255 && cdec.Name == "自定义", "custom EQ readback");
 }
 Check(EqEngine.DeserializeBlob(new byte[312]) == null, "bad magic");
 Check(EqEngine.DeserializeBlob(new byte[311]) == null, "short payload");
