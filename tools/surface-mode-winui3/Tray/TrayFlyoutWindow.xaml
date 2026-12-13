@@ -19,6 +19,7 @@
     <TextBlock Text="主屏分辨率与刷新率" FontWeight="SemiBold"/>
     <Grid x:Name="Resolution"/>
     <Grid x:Name="RefreshRate"/>
+    <Grid x:Name="Scaling"/>
     <TextBlock Text="外接显示器" FontWeight="SemiBold"/>
     <Grid x:Name="Output"/>
     <TextBlock Text="仅外接屏时的触控模式" FontWeight="SemiBold"/>

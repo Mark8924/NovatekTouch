@@ -14,7 +14,7 @@ public sealed partial class HomePage : Page
     public HomePage()
     {
         InitializeComponent();
-        new QuickSettings(Resolution, RefreshRate, Output, Surface, Performance, false);
+        new QuickSettings(Resolution, RefreshRate, Scaling, Output, Surface, Performance, false);
         rotation = new(RotationPills, ["0°", "90°", "180°", "270°"], i => app.Change(_ => HardwareBackend.SetDisplay(rotation: i)));
         area = new(Area, HardwareBackend.AreaPresets.Select(p => p + "%").ToArray(), i =>
             app.Change(_ => { HardwareBackend.SaveAreaPct(HardwareBackend.AreaPresets[i]); return null; }));
@@ -53,7 +53,8 @@ public sealed partial class HomePage : Page
         if (app.Device is not { } d) return;
         updating = true;
         string output = d.TopologyIndex < 0 ? "未知" : QuickSettings.Outputs[d.TopologyIndex];
-        DisplayInfo.Text = $"主屏 {d.Width} × {d.Height}    {d.Rate} Hz    {output}";
+        string scale = d.StretchFill ? "拉伸铺满" : "保持比例";
+        DisplayInfo.Text = $"主屏 {d.Width} × {d.Height}    {d.Rate} Hz    {scale}    {output}";
         rotation.Select(d.Rotation);
         PerfInfo.Text = d.PerfOnline ? "大核频率上限   " + new[] { "2.34 GHz", "2.73 GHz", "3.19 GHz" }[d.Tier]
             : "等待 SM8550Perf 驱动，当前显示保存的设置";

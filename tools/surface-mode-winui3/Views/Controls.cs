@@ -57,15 +57,17 @@ internal sealed class QuickSettings : IDisposable
 {
     internal static readonly string[] Outputs = { "仅平板", "复制", "扩展", "仅外接" };
     internal static readonly string[] Tiers = { "静音低温", "均衡推荐", "性能释放" };
-    readonly Pills modes, rates, topology, surfaces, tiers;
+    internal static readonly string[] Scalings = { "保持比例", "拉伸铺满（消除黑边）" };
+    readonly Pills modes, rates, scaling, topology, surfaces, tiers;
 
-    internal QuickSettings(Grid display, Grid refresh, Grid output, Grid surface, Grid perf, bool compact)
+    internal QuickSettings(Grid display, Grid refresh, Grid scale, Grid output, Grid surface, Grid perf, bool compact)
     {
         var app = App.Instance;
         modes = new(display, HardwareBackend.Resolutions.Select(d => $"{d.Width}×{d.Height}").ToArray(),
             i => app.Change(_ => HardwareBackend.SetDisplay(resolution: i)), compact ? 2 : 4);
         rates = new(refresh, HardwareBackend.Rates.Select(x => x + " Hz").ToArray(),
             i => app.Change(_ => HardwareBackend.SetDisplay(rate: i)));
+        scaling = new(scale, Scalings, i => app.Change(_ => HardwareBackend.SetPanelStretchFill(i == 1)));
         topology = new(output, Outputs, i => app.Change(_ => HardwareBackend.SetDisplay(topology: i)));
         surfaces = new(surface, ["关闭", "触摸板", "数位板"], i => app.Change(_ => {
             HardwareBackend.SaveMode(i);
@@ -83,6 +85,7 @@ internal sealed class QuickSettings : IDisposable
         if (App.Instance.Device is not { } d) return;
         modes.Select(Array.IndexOf(HardwareBackend.Resolutions, (Math.Max(d.Width, d.Height), Math.Min(d.Width, d.Height))));
         rates.Select(Array.IndexOf(HardwareBackend.Rates, d.Rate));
+        scaling.Select(d.StretchFill ? 1 : 0);
         topology.Select(d.TopologyIndex);
         surfaces.Select(d.Mode);
         tiers.Select(d.Tier);

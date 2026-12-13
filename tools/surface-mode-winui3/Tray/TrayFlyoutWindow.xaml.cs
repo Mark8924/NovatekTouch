@@ -18,7 +18,7 @@ public sealed partial class TrayFlyoutWindow : Window
         createdScale = scale > 0 ? scale : Native.WorkArea().Scale;
         InitializeComponent();
         Native.Floating(this, false);
-        quick = new QuickSettings(Resolution, RefreshRate, Output, Surface, Performance, true);
+        quick = new QuickSettings(Resolution, RefreshRate, Scaling, Output, Surface, Performance, true);
         hud = new HudOptions(Master, Metrics, true);
         app.SettingsChanged += ApplyTheme;
         app.StatsChanged += ReadBattery;
@@ -78,7 +78,7 @@ public sealed partial class TrayFlyoutWindow : Window
         int edge = Native.TaskbarEdge(monitor, area);
         int margin = Math.Max(8, (int)Math.Round(12 * scale));
         int w = Math.Min((int)Math.Round(456 * scale), area.Right - area.Left - 2 * margin);
-        int h = Math.Min((int)Math.Round(728 * scale), area.Bottom - area.Top - 2 * margin);
+        int h = Math.Min((int)Math.Round(772 * scale), area.Bottom - area.Top - 2 * margin);
         int x = edge == 0 ? area.Left + margin : area.Right - w - margin;
         int y = edge == 1 ? area.Top + margin : area.Bottom - h - margin;
         Scroller.ChangeView(null, 0, null, true);
