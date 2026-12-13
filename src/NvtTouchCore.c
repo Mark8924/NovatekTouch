@@ -218,15 +218,22 @@ int nvt_touch_process(struct nvt_touch_core *core, const int16_t *matrix, unsign
     ++core->frames_by_type[frame_type==4];
     int *delta=core->delta;
     for (int i=0;i<NVT_NODES;++i) delta[i]=delta_at(matrix,core->reference,i);
-    // Slow reference drift: in a frame without a finger the quiet nodes move the reference a step towards their value (NvtTouchCore.h).
+    // Slow reference drift: in quiet frames without a finger, adapt only nodes below NVT_REFERENCE_GUARD
+    // every NVT_REFERENCE_INTERVAL frames so light/approaching touches are never absorbed into the baseline.
     int peak_active=0;
     for (int i=0;i<NVT_NODES && !peak_active;++i) peak_active=delta[i]>=NVT_PEAK_THRESHOLD;
     if (!peak_active) {
-        for (int i=0;i<NVT_NODES;++i) {
-            const int step=delta[i]/NVT_REFERENCE_RATE;
-            core->reference[i]=(int16_t)(core->reference[i]+(step ? step : delta[i]>0 ? 1 : delta[i]<0 ? -1 : 0));
+        if (++core->ref_quiet_frames >= NVT_REFERENCE_INTERVAL) {
+            core->ref_quiet_frames = 0;
+            for (int i=0;i<NVT_NODES;++i) {
+                if (delta[i] >= NVT_REFERENCE_GUARD) continue;
+                const int step=delta[i]/NVT_REFERENCE_RATE;
+                core->reference[i]=(int16_t)(core->reference[i]+(step ? step : delta[i]>0 ? 1 : delta[i]<0 ? -1 : 0));
+            }
+            ++core->reference_frames;
         }
-        ++core->reference_frames;
+    } else {
+        core->ref_quiet_frames = 0;
     }
 
     // Steepest-ascent labelling: every node above the noise floor flows to the local maximum above it.

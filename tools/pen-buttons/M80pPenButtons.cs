@@ -91,9 +91,12 @@ class M80pPenButtons : NativeWindow {
     string sourceCollection;
     readonly bool watchMode;
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 50 };
+    readonly System.Windows.Forms.Timer retryTimer = new System.Windows.Forms.Timer { Interval = 1000 };
     readonly Stopwatch clock = Stopwatch.StartNew();
     readonly HookProc hookDelegate;
     readonly CmNotifyCallback notifyDelegate;
+    readonly PowerModeChangedEventHandler powerHandler;
+    int retryCount;
     IntPtr keyHook;
     IntPtr notifyKbd, notifyHid;
     bool rawRegistered;
@@ -110,9 +113,14 @@ class M80pPenButtons : NativeWindow {
         watchMode = watch;
         hookDelegate = KeyboardHook;
         notifyDelegate = OnDeviceNotify;
+        powerHandler = OnPowerModeChanged;
         ReloadConfig();
         CreateHandle(new CreateParams { Caption = "M80p pen buttons" });
         timer.Tick += (s, e) => Tick();
+        retryTimer.Tick += (s, e) => {
+            retryTimer.Stop();
+            if (watchMode) RefreshDevices();
+        };
 
         if (!watch) {
             sourceCollection = KeyboardCollection(keyboard);
@@ -120,7 +128,8 @@ class M80pPenButtons : NativeWindow {
             sink = destination;
             ActivateBridge();
         } else {
-            // Register PnP interface notifications BEFORE initial scan so zero arrivals are missed.
+            // Register PnP interface notifications + Resume listener BEFORE initial scan so zero arrivals are missed.
+            SystemEvents.PowerModeChanged += powerHandler;
             notifyKbd = RegisterInterfaceNotification(GUID_DEVINTERFACE_KEYBOARD);
             notifyHid = RegisterInterfaceNotification(GUID_DEVINTERFACE_HID);
             RefreshDevices();
@@ -180,6 +189,12 @@ class M80pPenButtons : NativeWindow {
         return cr == 0 ? h : IntPtr.Zero;
     }
 
+    void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e) {
+        if (e.Mode == PowerModes.Resume && Handle != IntPtr.Zero) {
+            PostMessage(Handle, WM_APP_REFRESH, IntPtr.Zero, IntPtr.Zero);
+        }
+    }
+
     uint OnDeviceNotify(IntPtr hNotify, IntPtr context, uint action, IntPtr eventData, uint eventDataSize) {
         if ((action == CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL ||
              action == CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL) && Handle != IntPtr.Zero) {
@@ -189,11 +204,14 @@ class M80pPenButtons : NativeWindow {
     }
 
     void RefreshDevices() {
+        ReloadConfig();
         string kbd = FindPath(EnumerateInterfacePaths(GUID_DEVINTERFACE_KEYBOARD), "vid&010022_pid&4d80", "col02");
         string hid = FindPath(EnumerateInterfacePaths(GUID_DEVINTERFACE_HID), "nvtk3653", "col06");
         string newCollection = kbd != null ? KeyboardCollection(kbd) : null;
 
         if (newCollection == null || hid == null) {
+            retryCount = 0;
+            retryTimer.Stop();
             DeactivateBridge();
             return;
         }
@@ -205,17 +223,21 @@ class M80pPenButtons : NativeWindow {
             if (opened.IsInvalid) {
                 opened.Dispose();
                 DeactivateBridge();
+                if (retryCount < 5) { retryCount++; retryTimer.Start(); }
                 return;
             }
             if (!HidD_SetFeature(opened, new byte[] { 0x0C, 0, 0 }, 3)) {
                 opened.Dispose();
                 DeactivateBridge();
+                if (retryCount < 5) { retryCount++; retryTimer.Start(); }
                 return;
             }
             sink = opened;
             sinkPath = hid;
         }
 
+        retryCount = 0;
+        retryTimer.Stop();
         sourceCollection = newCollection;
         ActivateBridge();
     }
@@ -314,6 +336,9 @@ class M80pPenButtons : NativeWindow {
     }
 
     void Cleanup() {
+        if (watchMode) SystemEvents.PowerModeChanged -= powerHandler;
+        retryTimer.Stop();
+        retryTimer.Dispose();
         if (notifyKbd != IntPtr.Zero) { CM_Unregister_Notification(notifyKbd); notifyKbd = IntPtr.Zero; }
         if (notifyHid != IntPtr.Zero) { CM_Unregister_Notification(notifyHid); notifyHid = IntPtr.Zero; }
         DeactivateBridge();
@@ -452,6 +477,19 @@ class M80pPenButtons : NativeWindow {
     }
 
     [STAThread] static int Main(string[] args) {
+        if (args.Length == 1 && args[0] == "--diag") {
+            var window = new M80pPenButtons(null, null, true);
+            try {
+                Console.WriteLine("sourceCollection=" + (window.sourceCollection ?? "NULL"));
+                Console.WriteLine("sinkPath=" + (window.sinkPath ?? "NULL"));
+                Console.WriteLine("rawRegistered=" + window.rawRegistered + " keyHook=" + (window.keyHook != IntPtr.Zero));
+                Console.WriteLine("notifyKbd=" + (window.notifyKbd != IntPtr.Zero) + " notifyHid=" + (window.notifyHid != IntPtr.Zero));
+                Console.WriteLine("cfgMiddle=" + window.cfgMiddle + " cfgLower=" + window.cfgLower);
+                return (window.sourceCollection != null && window.sink != null && !window.sink.IsInvalid && window.keyHook != IntPtr.Zero) ? 0 : 1;
+            } finally {
+                window.Cleanup();
+            }
+        }
         if (args.Length == 0 || (args.Length == 1 && args[0] == "--watch")) {
             bool created;
             using (var mutex = new Mutex(true, @"Local\Sheng.M80p.PenButtons", out created)) {

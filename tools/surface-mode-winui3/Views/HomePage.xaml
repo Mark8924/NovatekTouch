@@ -30,6 +30,7 @@
     <StackPanel Spacing="10">
      <TextBlock Text="触控与手写笔" Style="{StaticResource Section}"/>
      <TextBlock x:Name="SurfaceInfo" Style="{StaticResource Note}"/>
+     <TextBlock x:Name="PenRateHint" TextWrapping="Wrap" Foreground="{ThemeResource SystemFillColorCautionBrush}" Visibility="Collapsed"/>
      <Grid x:Name="Surface"/>
      <ToggleSwitch x:Name="HighResponse" OnContent="触控高响应" OffContent="触控高响应"/>
      <TextBlock x:Name="PenArea" FontWeight="SemiBold"/>

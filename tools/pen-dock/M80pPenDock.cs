@@ -1,31 +1,45 @@
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Win32;
 using Windows.Data.Xml.Dom;
+using Windows.Devices.Bluetooth;
+using Windows.Devices.Bluetooth.GenericAttributeProfile;
+using Windows.Foundation;
+using Windows.Storage.Streams;
 using Windows.UI.Notifications;
 
 // Event-driven Xiaomi Focus Pen dock / charging / placement watcher.
-// Zero polling: blocks indefinitely on RegNotifyChangeKeyValue for
-// HKLM\SYSTEM\CurrentControlSet\Services\QcomAudio\PenTelemetry (SampleV1) and only uses
-// bounded waits while an active dock transition, placement window, or BLE child helper is running.
+// Zero polling: blocks on RegNotifyChangeKeyValue for QcomAudio\PenTelemetry (SampleV1)
+// and in-process BLE GATT Battery Service (0x180F / 0x2A19) ValueChanged notifications.
 class M80pPenDock {
     const string AppId = "Sheng.M80p.PenDock";
     const string TelemetrySubKey = @"SYSTEM\CurrentControlSet\Services\QcomAudio\PenTelemetry";
     const string ParentSubKey    = @"SYSTEM\CurrentControlSet\Services\QcomAudio";
+    const string StateSubKey     = @"Software\Sheng\PenDock";
     const uint KEY_QUERY_VALUE   = 0x0001;
     const uint KEY_NOTIFY        = 0x0010;
     const uint REG_NOTIFY_CHANGE_NAME     = 0x00000001;
     const uint REG_NOTIFY_CHANGE_LAST_SET = 0x00000004;
 
     static readonly IntPtr HKEY_LOCAL_MACHINE = new IntPtr(unchecked((int)0x80000002));
+    static readonly Guid BatteryServiceUuid = new Guid("0000180f-0000-1000-8000-00805f9b34fb");
+    static readonly Guid BatteryLevelUuid   = new Guid("00002a19-0000-1000-8000-00805f9b34fb");
+
     static readonly Regex SampleLineRx = new Regex(
         @"^\[PEN\] valid=(\d+) iout=(\d+) vout=(\d+) soc=(\d+) hall3=(\d+) hall4=(\d+) ss=(\d+) err=(\d+)\s*$",
         RegexOptions.Compiled);
-    static readonly Regex BleLevelRx = new Regex(@"live level=(\d+)%", RegexOptions.Compiled);
+    static readonly Regex FocusPenIdRx = new Regex(
+        @"VID&010022_PID&4D80(?:_REV&[0-9A-Fa-f]{4})?_([0-9A-Fa-f]{12})",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    static readonly Regex BthleDevRx = new Regex(
+        @"^DEV_([0-9A-Fa-f]{12})$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
     static extern int RegOpenKeyExW(IntPtr hKey, string subKey, uint options, uint samDesired, out IntPtr phkResult);
@@ -33,6 +47,8 @@ class M80pPenDock {
     static extern int RegCloseKey(IntPtr hKey);
     [DllImport("advapi32.dll")]
     static extern int RegNotifyChangeKeyValue(IntPtr hKey, [MarshalAs(UnmanagedType.Bool)] bool watchSubtree, uint notifyFilter, IntPtr hEvent, [MarshalAs(UnmanagedType.Bool)] bool asynchronous);
+    [DllImport("kernelbase.dll")]
+    static extern void QueryInterruptTime(out ulong interruptTime);
 
     sealed class PendingMove {
         public string Dock;
@@ -42,6 +58,7 @@ class M80pPenDock {
         public DateTime? CachedAt;
         public bool Powered;
         public long Since;
+        public int MaxWaitMs;
     }
 
     sealed class PlacementWindow {
@@ -51,11 +68,14 @@ class M80pPenDock {
     }
 
     readonly string baseDir;
-    readonly string penAddress;
     readonly string replayFile;
     readonly Stopwatch clock = Stopwatch.StartNew();
     readonly PlacementWindow placement = new PlacementWindow();
+    readonly AutoResetEvent bleEvent = new AutoResetEvent(false);
+    readonly object bleLock = new object();
 
+    string penAddress;
+    ulong? penMac;
     int? lastLevel;
     DateTime? lastLevelAt;
     string stable = "";
@@ -63,21 +83,290 @@ class M80pPenDock {
     int count;
     int powered;
     PendingMove pending;
-    Process batteryProcess;
-    long readStarted;
     Process pairProcess;
     long pairStarted;
+
+    // In-process BLE battery state (protected by bleLock)
+    BluetoothLEDevice bleDevice;
+    GattDeviceService bleBatterySvc;
+    GattCharacteristic bleBatteryChar;
+    bool bleSubscribed;
+    bool bleReadInFlight;
+    long bleReadStarted;
     int? bleLevel;
+    long bleLevelAtMs = -1;
+
     bool placementReported;
     long nextLevelCheck;
     bool hasPlacementInfo;
     int? placementKnownLevel;
     ulong? lastStamp;
+    bool seededStartup;
+
+    // Track last published Attach toast so post-snap Qi charging status can silently enrich it
+    long lastAttachToastAt = -1;
+    string lastAttachChargeTag = "";
+    int? lastAttachLevel;
 
     M80pPenDock(string dir, string addr, string replay) {
         baseDir = dir;
-        penAddress = addr;
         replayFile = replay;
+        if (string.IsNullOrEmpty(replay)) {
+            LoadPersistedBattery();
+        }
+        SetPenAddress(addr);
+        if (string.IsNullOrEmpty(penAddress) && string.IsNullOrEmpty(replay)) {
+            SetPenAddress(DiscoverPairedFocusPenAddress());
+        }
+    }
+
+    void SetPenAddress(string addr) {
+        if (string.IsNullOrWhiteSpace(addr)) return;
+        string clean = addr.Replace(":", "").Replace("-", "").Trim().ToUpperInvariant();
+        ulong parsed;
+        if (clean.Length == 12 && ulong.TryParse(clean, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out parsed)) {
+            penAddress = clean;
+            penMac = parsed;
+        }
+    }
+
+    static string DiscoverPairedFocusPenAddress() {
+        // 1. Check Enum\HID and Enum\BTHLEDevice for VID&010022_PID&4D80 (Xiaomi Focus Pen M80p)
+        string[] roots = {
+            @"SYSTEM\CurrentControlSet\Enum\HID",
+            @"SYSTEM\CurrentControlSet\Enum\BTHLEDevice"
+        };
+        foreach (string rootPath in roots) {
+            try {
+                using (var root = Registry.LocalMachine.OpenSubKey(rootPath)) {
+                    if (root == null) continue;
+                    foreach (string sub in root.GetSubKeyNames()) {
+                        var m = FocusPenIdRx.Match(sub);
+                        if (m.Success) return m.Groups[1].Value.ToUpperInvariant();
+                    }
+                }
+            } catch { }
+        }
+        // 2. Fallback: Enum\BTHLE\DEV_<12HEX> with FriendlyName containing "Xiaomi Focus Pen"
+        try {
+            using (var root = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\BTHLE")) {
+                if (root != null) {
+                    foreach (string dev in root.GetSubKeyNames()) {
+                        var m = BthleDevRx.Match(dev);
+                        if (!m.Success) continue;
+                        using (var devKey = root.OpenSubKey(dev)) {
+                            if (devKey == null) continue;
+                            foreach (string inst in devKey.GetSubKeyNames()) {
+                                using (var ik = devKey.OpenSubKey(inst)) {
+                                    string fn = ik != null ? (ik.GetValue("FriendlyName") as string) : null;
+                                    if (!string.IsNullOrEmpty(fn) && fn.IndexOf("Focus Pen", StringComparison.OrdinalIgnoreCase) >= 0) {
+                                        return m.Groups[1].Value.ToUpperInvariant();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch { }
+        return null;
+    }
+
+    void LoadPersistedBattery() {
+        try {
+            using (var k = Registry.CurrentUser.OpenSubKey(StateSubKey)) {
+                if (k == null) return;
+                object lvObj = k.GetValue("LastLevel");
+                object utcObj = k.GetValue("LastLevelUtc");
+                if (lvObj is int && (int)lvObj >= 0 && (int)lvObj <= 100 && utcObj is string) {
+                    DateTime utc;
+                    if (DateTime.TryParse((string)utcObj, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out utc)) {
+                        // Ignore persisted battery older than 7 days
+                        if ((DateTime.UtcNow - utc.ToUniversalTime()).TotalDays <= 7.0) {
+                            lastLevel = (int)lvObj;
+                            lastLevelAt = utc.ToLocalTime();
+                        }
+                    }
+                }
+            }
+        } catch { }
+    }
+
+    void SavePersistedBattery(int level, DateTime at) {
+        if (!string.IsNullOrEmpty(replayFile)) return;
+        try {
+            using (var k = Registry.CurrentUser.CreateSubKey(StateSubKey)) {
+                if (k != null) {
+                    k.SetValue("LastLevel", level, RegistryValueKind.DWord);
+                    k.SetValue("LastLevelUtc", at.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture), RegistryValueKind.String);
+                }
+            }
+        } catch { }
+    }
+
+    void RecordBatteryLevel(int lv, bool fromBle) {
+        if (lv < 0 || lv > 100) return;
+        DateTime nowWall = DateTime.Now;
+        long nowMs = clock.ElapsedMilliseconds;
+        lock (bleLock) {
+            if (fromBle) {
+                bleLevel = lv;
+                bleLevelAtMs = nowMs;
+            }
+            lastLevel = lv;
+            lastLevelAt = nowWall;
+        }
+        SavePersistedBattery(lv, nowWall);
+    }
+
+    static Task<T> AwaitWinRt<T>(IAsyncOperation<T> op) {
+        var tcs = new TaskCompletionSource<T>();
+        op.Completed = (sender, status) => {
+            try { tcs.TrySetResult(sender.GetResults()); }
+            catch (Exception e) { tcs.TrySetException(e); }
+        };
+        return tcs.Task;
+    }
+
+    void DisposeBleObjects() {
+        lock (bleLock) {
+            if (bleBatteryChar != null) {
+                try { bleBatteryChar.ValueChanged -= OnBleBatteryValueChanged; } catch { }
+                bleBatteryChar = null;
+            }
+            if (bleBatterySvc != null) {
+                try { bleBatterySvc.Dispose(); } catch { }
+                bleBatterySvc = null;
+            }
+            if (bleDevice != null) {
+                try { bleDevice.ConnectionStatusChanged -= OnBleConnectionStatusChanged; } catch { }
+                try { bleDevice.Dispose(); } catch { }
+                bleDevice = null;
+            }
+            bleSubscribed = false;
+        }
+    }
+
+    void OnBleBatteryValueChanged(GattCharacteristic sender, GattValueChangedEventArgs args) {
+        try {
+            var buf = args.CharacteristicValue;
+            if (buf != null && buf.Length >= 1) {
+                using (var dr = DataReader.FromBuffer(buf)) {
+                    byte lv = dr.ReadByte();
+                    if (lv <= 100) {
+                        RecordBatteryLevel(lv, true);
+                        bleEvent.Set();
+                    }
+                }
+            }
+        } catch { }
+    }
+
+    void OnBleConnectionStatusChanged(BluetoothLEDevice sender, object args) {
+        try {
+            if (sender.ConnectionStatus == BluetoothConnectionStatus.Connected) {
+                StartBatteryRead(false);
+            }
+        } catch { }
+    }
+
+    void StartBatteryRead(bool uncached) {
+        if (!string.IsNullOrEmpty(replayFile)) return;
+        if (!penMac.HasValue) {
+            SetPenAddress(DiscoverPairedFocusPenAddress());
+            if (!penMac.HasValue) return;
+        }
+        ulong mac = penMac.Value;
+        lock (bleLock) {
+            if (bleReadInFlight) return;
+            bleReadInFlight = true;
+            bleReadStarted = clock.ElapsedMilliseconds;
+        }
+        Task.Run(async () => {
+            try {
+                await ReadBleBatteryCoreAsync(mac, uncached).ConfigureAwait(false);
+            } catch {
+                // Re-open on next attempt if GATT handle went stale
+                DisposeBleObjects();
+            } finally {
+                lock (bleLock) { bleReadInFlight = false; }
+                bleEvent.Set();
+            }
+        });
+    }
+
+    async Task<int?> ReadBleBatteryCoreAsync(ulong mac, bool uncached) {
+        BluetoothLEDevice dev;
+        GattCharacteristic ch;
+        bool needSub;
+        lock (bleLock) {
+            dev = bleDevice;
+            ch = bleBatteryChar;
+            needSub = !bleSubscribed;
+        }
+        if (dev == null) {
+            dev = await AwaitWinRt(BluetoothLEDevice.FromBluetoothAddressAsync(mac, BluetoothAddressType.Public)).ConfigureAwait(false);
+            if (dev == null) return null;
+            dev.ConnectionStatusChanged += OnBleConnectionStatusChanged;
+            lock (bleLock) { bleDevice = dev; }
+        }
+        if (ch == null) {
+            var mode = uncached ? BluetoothCacheMode.Uncached : BluetoothCacheMode.Cached;
+            var svcs = await AwaitWinRt(dev.GetGattServicesForUuidAsync(BatteryServiceUuid, mode)).ConfigureAwait(false);
+            if ((svcs.Status != GattCommunicationStatus.Success || svcs.Services.Count == 0) && !uncached) {
+                svcs = await AwaitWinRt(dev.GetGattServicesForUuidAsync(BatteryServiceUuid, BluetoothCacheMode.Uncached)).ConfigureAwait(false);
+            }
+            if (svcs.Status != GattCommunicationStatus.Success || svcs.Services.Count == 0) return null;
+            var svc = svcs.Services[0];
+            for (int i = 1; i < svcs.Services.Count; i++) svcs.Services[i].Dispose();
+            var chs = await AwaitWinRt(svc.GetCharacteristicsForUuidAsync(BatteryLevelUuid, mode)).ConfigureAwait(false);
+            if ((chs.Status != GattCommunicationStatus.Success || chs.Characteristics.Count == 0) && !uncached) {
+                chs = await AwaitWinRt(svc.GetCharacteristicsForUuidAsync(BatteryLevelUuid, BluetoothCacheMode.Uncached)).ConfigureAwait(false);
+            }
+            if (chs.Status != GattCommunicationStatus.Success || chs.Characteristics.Count == 0) {
+                svc.Dispose();
+                return null;
+            }
+            ch = chs.Characteristics[0];
+            lock (bleLock) {
+                bleBatterySvc = svc;
+                bleBatteryChar = ch;
+            }
+        }
+
+        // First grab cached value immediately (~5ms) so we always have a fallback even if uncached times out
+        if (!uncached) {
+            var rCached = await AwaitWinRt(ch.ReadValueAsync(BluetoothCacheMode.Cached)).ConfigureAwait(false);
+            if (rCached.Status == GattCommunicationStatus.Success && rCached.Value != null && rCached.Value.Length >= 1) {
+                using (var dr = DataReader.FromBuffer(rCached.Value)) {
+                    byte lv = dr.ReadByte();
+                    if (lv <= 100) RecordBatteryLevel(lv, true);
+                }
+            }
+        }
+
+        // Subscribe to Notify once so Windows delivers battery changes automatically with zero polling
+        if (needSub && (ch.CharacteristicProperties & GattCharacteristicProperties.Notify) != 0) {
+            try {
+                ch.ValueChanged += OnBleBatteryValueChanged;
+                var st = await AwaitWinRt(ch.WriteClientCharacteristicConfigurationDescriptorAsync(
+                    GattClientCharacteristicConfigurationDescriptorValue.Notify)).ConfigureAwait(false);
+                lock (bleLock) { bleSubscribed = (st == GattCommunicationStatus.Success); }
+            } catch { }
+        }
+
+        var readMode = uncached ? BluetoothCacheMode.Uncached : BluetoothCacheMode.Cached;
+        var read = await AwaitWinRt(ch.ReadValueAsync(readMode)).ConfigureAwait(false);
+        if (read.Status == GattCommunicationStatus.Success && read.Value != null && read.Value.Length >= 1) {
+            using (var dr = DataReader.FromBuffer(read.Value)) {
+                byte lv = dr.ReadByte();
+                if (lv <= 100) {
+                    RecordBatteryLevel(lv, true);
+                    return (int)lv;
+                }
+            }
+        }
+        return null;
     }
 
     static void EnsureAumid() {
@@ -91,7 +380,7 @@ class M80pPenDock {
         } catch { }
     }
 
-    static string SendPenToast(string title, string detail, bool silent, bool longBanner) {
+    static string SendPenToast(string title, string detail, bool silent, bool longBanner, string tag = "DockState", bool replacePrior = true) {
         try {
             var doc = new XmlDocument();
             doc.LoadXml("<toast><visual><binding template=\"ToastGeneric\"><text></text><text></text></binding></visual></toast>");
@@ -101,11 +390,14 @@ class M80pPenDock {
             texts.Item(1).InnerText = detail;
             var toast = new ToastNotification(doc);
             toast.SuppressPopup = silent;
-            toast.Tag = Guid.NewGuid().ToString("N").Substring(0, 16);
+            toast.Tag = tag;
             toast.Group = "PenDock";
             var notifier = ToastNotificationManager.CreateToastNotifier(AppId);
+            if (replacePrior && !silent) {
+                try { ToastNotificationManager.History.Remove(tag, "PenDock", AppId); } catch { }
+            }
             notifier.Show(toast);
-            if (silent) {
+            if (silent && tag != "DockState") {
                 Thread.Sleep(800);
                 var history = ToastNotificationManager.History;
                 int saved = 0;
@@ -139,34 +431,15 @@ class M80pPenDock {
         return win.Count >= 2 && now - win.Start >= 6000;
     }
 
-    void StopBatteryRead() {
-        if (batteryProcess == null) return;
-        try {
-            if (!batteryProcess.HasExited) batteryProcess.Kill();
-        } catch { }
-        try { batteryProcess.Dispose(); } catch { }
-        batteryProcess = null;
-    }
-
-    void StartBatteryRead() {
-        if (string.IsNullOrEmpty(penAddress) || !string.IsNullOrEmpty(replayFile) || batteryProcess != null) return;
-        string tool = Path.Combine(baseDir, "ReadPenBattery.exe");
-        if (!File.Exists(tool)) return;
-        var info = new ProcessStartInfo(tool, penAddress) {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true
-        };
-        try {
-            batteryProcess = Process.Start(info);
-            readStarted = clock.ElapsedMilliseconds;
-        } catch { }
-    }
-
     void StartDockPairing(string dock) {
         if (!string.IsNullOrEmpty(replayFile)) {
             Console.WriteLine("Pairing trigger: " + dock);
             return;
+        }
+        // Only run FindFocusPen auto-pairing when NO paired Focus Pen exists yet, OR if BLE isn't connected.
+        if (!penMac.HasValue) SetPenAddress(DiscoverPairedFocusPenAddress());
+        lock (bleLock) {
+            if (bleDevice != null && bleDevice.ConnectionStatus == BluetoothConnectionStatus.Connected) return;
         }
         if (pairProcess != null) {
             if (!pairProcess.HasExited) return;
@@ -191,56 +464,70 @@ class M80pPenDock {
         if (!pairProcess.HasExited) {
             if (clock.ElapsedMilliseconds - pairStarted < 120000) return;
             try { pairProcess.Kill(); } catch { }
-        } else if (pairProcess.ExitCode == 7) {
-            SendPenToast("发现多支焦点笔", "请运行 Pair-FocusPen.bat 选择要配对的笔。", false, false);
+        } else {
+            if (pairProcess.ExitCode == 7) {
+                SendPenToast("发现多支焦点笔", "请运行 Pair-FocusPen.bat 选择要配对的笔。", false, false, "MultiPen", true);
+            } else if (pairProcess.ExitCode == 0 && !penMac.HasValue) {
+                SetPenAddress(DiscoverPairedFocusPenAddress());
+                if (penMac.HasValue) StartBatteryRead(false);
+            }
         }
         try { pairProcess.Dispose(); } catch { }
         pairProcess = null;
     }
 
-    void ReceiveBatteryRead() {
-        if (batteryProcess == null) return;
-        if (!batteryProcess.HasExited) {
-            if (clock.ElapsedMilliseconds - readStarted >= 3500) StopBatteryRead();
-            return;
+    void GetBleSnapshot(out int? curBle, out long curBleAgeMs, out bool inFlight, out int? curLast, out DateTime? curLastAt) {
+        long now = clock.ElapsedMilliseconds;
+        lock (bleLock) {
+            curBle = bleLevel;
+            curBleAgeMs = bleLevelAtMs >= 0 ? (now - bleLevelAtMs) : long.MaxValue;
+            inFlight = bleReadInFlight;
+            curLast = lastLevel;
+            curLastAt = lastLevelAt;
         }
-        try {
-            if (batteryProcess.ExitCode == 0) {
-                string output = batteryProcess.StandardOutput.ReadToEnd();
-                var m = BleLevelRx.Match(output);
-                int lv;
-                if (m.Success && int.TryParse(m.Groups[1].Value, out lv) && lv <= 100) {
-                    bleLevel = lv;
-                    lastLevel = lv;
-                    lastLevelAt = DateTime.Now;
-                }
-            }
-        } catch { }
-        finally { StopBatteryRead(); }
     }
 
     void PublishMove(PendingMove move) {
+        int? curBle, curLast;
+        DateTime? curLastAt;
+        long bleAgeMs;
+        bool inFlight;
+        GetBleSnapshot(out curBle, out bleAgeMs, out inFlight, out curLast, out curLastAt);
+
         int? level = move.Level ?? move.BleLevel;
+        if (!level.HasValue && curBle.HasValue && bleAgeMs < 15 * 60 * 1000) {
+            level = curBle;
+        }
         string battery;
         if (level.HasValue) {
-            lastLevel = level.Value;
-            lastLevelAt = DateTime.Now;
+            if (move.Level.HasValue) RecordBatteryLevel(level.Value, false);
             battery = "电量 " + level.Value + "%";
-        } else if (move.CachedLevel.HasValue && move.CachedAt.HasValue) {
-            battery = "上次电量 " + move.CachedLevel.Value + "%（" + move.CachedAt.Value.ToString("MM-dd HH:mm") + "）";
         } else {
-            battery = "电量暂不可用";
+            int? cached = move.CachedLevel ?? curLast;
+            DateTime? cachedAt = move.CachedAt ?? curLastAt;
+            if (cached.HasValue && cachedAt.HasValue) {
+                battery = "上次电量 " + cached.Value + "%（" + cachedAt.Value.ToString("MM-dd HH:mm") + "）";
+            } else {
+                battery = "电量暂不可用";
+            }
         }
         string title = move.Dock == "Detached" ? "焦点笔已取下" : "焦点笔已吸附";
         string charge = "";
         if (move.Dock != "Detached") {
             if (level == 100) charge = "  已充满";
             else if (move.Powered && level.HasValue && level.Value < 100) charge = "  正在充电";
+            lastAttachToastAt = clock.ElapsedMilliseconds;
+            lastAttachChargeTag = charge;
+            lastAttachLevel = level;
+        } else {
+            lastAttachToastAt = -1;
+            lastAttachChargeTag = "";
+            lastAttachLevel = null;
         }
         if (!string.IsNullOrEmpty(replayFile)) {
             Console.WriteLine(title + " | " + battery + charge);
         } else {
-            SendPenToast(title, battery + charge, false, move.Dock == "Detached");
+            SendPenToast(title, battery + charge, false, false, "DockState", true);
         }
     }
 
@@ -248,65 +535,81 @@ class M80pPenDock {
         long now = clock.ElapsedMilliseconds;
         if (hasPlacementInfo && !placementReported && placement.Count >= 2 &&
             now - placement.Start >= 6000 && now - placement.Last <= 1500) {
-            int? known = placementKnownLevel ?? lastLevel;
+            int? curBle, curLast; DateTime? curLastAt; long bleAgeMs; bool inFlight;
+            GetBleSnapshot(out curBle, out bleAgeMs, out inFlight, out curLast, out curLastAt);
+            int? known = placementKnownLevel ?? curLast;
             string title = "焦点笔可能未放好";
             string battery = known.HasValue ? ("电量 " + known.Value + "%") : "电量暂不可用";
             string detail = battery + "  请调整笔的位置，对准充电区";
             if (!string.IsNullOrEmpty(replayFile)) {
                 Console.WriteLine(title + " | " + detail);
             } else {
-                SendPenToast(title, detail, false, true);
+                SendPenToast(title, detail, false, true, "DockState", true);
             }
             placementReported = true;
             stable = "Offset";
         }
     }
 
-    void ReadSampleValues(int valid, uint iout, uint vout, uint soc, int hall3, int hall4, uint ss, int err) {
+    void ReadSampleValues(int valid, uint iout, uint vout, uint soc, int hall3, int hall4, uint ss, int err, bool seedOnly = false) {
         string dock = GetPenPlacement(valid, hall3, hall4, err);
         bool offsetPen = dock == "Offset";
         bool coilOff = (valid & 3) == 3 && iout == 0 && vout == 0;
         if (dock == "Unknown") dock = null;
 
+        int? level = null;
+        if (dock == "Attached" && (valid & 68) == 68 && err == 0 && soc <= 100) {
+            level = (int)soc;
+            RecordBatteryLevel(level.Value, false);
+        }
+        if (seedOnly) {
+            if (dock == "Attached" || dock == "Detached") {
+                stable = dock;
+                candidate = dock;
+                count = 2;
+            }
+            if (level.HasValue && level.Value < 100 && (valid & 3) == 3 && iout > 0 && vout > 0) powered = 1;
+            return;
+        }
+
         bool changed = dock != candidate;
         if (dock != null && !changed) count++;
         else { candidate = dock; count = 1; }
 
-        int? level = null;
-        if (dock == "Attached" && (valid & 68) == 68 && err == 0 && soc <= 100) {
-            level = (int)soc;
-            lastLevel = level;
-            lastLevelAt = DateTime.Now;
-        }
         if (level.HasValue && level.Value < 100 && (valid & 3) == 3 && iout > 0 && vout > 0) powered++;
         else powered = 0;
 
+        int? curBle, curLast; DateTime? curLastAt; long bleAgeMs; bool inFlight;
+        GetBleSnapshot(out curBle, out bleAgeMs, out inFlight, out curLast, out curLastAt);
+
         if (changed) {
             if (pending != null && pending.Dock == "Attached" && dock != "Attached") pending = null;
-            StopBatteryRead();
-            bleLevel = null;
             nextLevelCheck = clock.ElapsedMilliseconds + 4000;
             if (!string.IsNullOrEmpty(stable) && dock != null && stable != dock && !level.HasValue) {
-                StartBatteryRead();
+                StartBatteryRead(true);
             }
         }
 
-        bool removed = dock == "Detached" && (valid & 103) == 103 && coilOff && soc == 255 && ss == 0 && err == 0;
-        bool attached = dock == "Attached" && level.HasValue && ss != 0 && (valid & 32) != 0;
-        int requiredSamples = (removed || attached) ? 1 : 2;
+        // Unambiguous Hall state transitions confirm in 1 sample for instant attach/detach response.
+        bool cleanHallTransition = (dock == "Detached") || (dock == "Attached");
+        int requiredSamples = cleanHallTransition ? 1 : 2;
 
         if (dock != null && dock != "Offset" && count >= requiredSamples && stable != dock) {
             if (pending != null) { PublishMove(pending); pending = null; }
             if (!string.IsNullOrEmpty(stable)) {
                 StartDockPairing(dock);
+                bool hasFreshBattery = level.HasValue || (curBle.HasValue && bleAgeMs < 15 * 60 * 1000) || curLast.HasValue;
                 pending = new PendingMove {
                     Dock = dock,
-                    Level = null,
-                    BleLevel = bleLevel,
-                    CachedLevel = lastLevel,
-                    CachedAt = lastLevelAt,
-                    Powered = false,
-                    Since = clock.ElapsedMilliseconds
+                    Level = level,
+                    BleLevel = (curBle.HasValue && bleAgeMs < 15 * 60 * 1000) ? curBle : null,
+                    CachedLevel = curLast,
+                    CachedAt = curLastAt,
+                    Powered = powered >= 1,
+                    Since = clock.ElapsedMilliseconds,
+                    // If we already have fresh battery, allow brief 300ms for live uncached/Qi SOC;
+                    // if no battery is known at all yet, wait up to 1500ms for live BLE GATT read!
+                    MaxWaitMs = hasFreshBattery ? 300 : 1500
                 };
             }
             stable = dock;
@@ -314,23 +617,33 @@ class M80pPenDock {
         }
 
         if (pending != null && pending.Dock == dock) {
-            pending.Level = level;
-            pending.Powered = powered >= 2;
-            pending.BleLevel = bleLevel;
-            bool detachReady = dock == "Detached" && (bleLevel.HasValue || pending.CachedLevel.HasValue);
-            if (level == 100 || pending.Powered || detachReady) {
+            if (level.HasValue) pending.Level = level;
+            pending.Powered = powered >= 1;
+            if (curBle.HasValue && bleAgeMs < 15 * 60 * 1000) pending.BleLevel = curBle;
+            bool detachReady = dock == "Detached" && pending.BleLevel.HasValue;
+            bool attachReady = dock == "Attached" && (level == 100 || pending.Powered);
+            if (detachReady || attachReady) {
                 PublishMove(pending);
                 pending = null;
+            }
+        } else if (string.IsNullOrEmpty(replayFile) && dock == "Attached" && stable == "Attached" &&
+                   lastAttachToastAt >= 0 && clock.ElapsedMilliseconds - lastAttachToastAt <= 6000 &&
+                   level.HasValue) {
+            // Silently enrich the just-shown Attach notification once Qi charger reports charging/full!
+            string newCharge = level.Value == 100 ? "  已充满" : (powered >= 1 ? "  正在充电" : "");
+            if (newCharge != lastAttachChargeTag || lastAttachLevel != level) {
+                lastAttachChargeTag = newCharge;
+                lastAttachLevel = level;
+                SendPenToast("焦点笔已吸附", "电量 " + level.Value + "%" + newCharge, true, false, "DockState", false);
             }
         }
 
         long now = clock.ElapsedMilliseconds;
-        int? known = level;
-        if (!known.HasValue && bleLevel.HasValue && now - readStarted < 30000) known = bleLevel;
+        int? known = level ?? ((curBle.HasValue && bleAgeMs < 60000) ? curBle : null);
         bool attachedIdle = dock == "Attached" && coilOff;
         if ((attachedIdle || offsetPen) && !known.HasValue && now >= nextLevelCheck && !placementReported) {
             nextLevelCheck = now + 15000;
-            StartBatteryRead();
+            StartBatteryRead(true);
         }
 
         TestPenPlacementDelay(placement, now, offsetPen);
@@ -354,26 +667,47 @@ class M80pPenDock {
             int.Parse(m.Groups[8].Value));
     }
 
-    void PollTelemetrySnapshot() {
+    static bool TryReadSampleV1(out ulong stamp, out int valid, out uint iout, out uint vout, out uint soc, out int hall3, out int hall4, out uint ss, out int err) {
+        stamp = 0; valid = 0; iout = vout = soc = ss = 0; hall3 = hall4 = err = 0;
         try {
             object raw = Registry.GetValue(@"HKEY_LOCAL_MACHINE\" + TelemetrySubKey, "SampleV1", null);
             byte[] buf = raw as byte[];
-            if (buf == null || buf.Length != 40) return;
-            ulong stamp = BitConverter.ToUInt64(buf, 0);
-            ulong? prev = lastStamp;
-            lastStamp = stamp;
-            // Ignore the initial snapshot on startup (may be stale), matching Watch-PenDock.ps1.
-            if (!prev.HasValue || stamp == prev.Value) return;
-            int valid = (int)BitConverter.ToUInt32(buf, 8);
-            uint iout = BitConverter.ToUInt32(buf, 12);
-            uint vout = BitConverter.ToUInt32(buf, 16);
-            uint soc  = BitConverter.ToUInt32(buf, 20);
-            int hall3 = (int)BitConverter.ToUInt32(buf, 24);
-            int hall4 = (int)BitConverter.ToUInt32(buf, 28);
-            uint ss   = BitConverter.ToUInt32(buf, 32);
-            int err   = (int)BitConverter.ToUInt32(buf, 36);
-            ReadSampleValues(valid, iout, vout, soc, hall3, hall4, ss, err);
-        } catch { }
+            if (buf == null || buf.Length != 40) return false;
+            stamp = BitConverter.ToUInt64(buf, 0);
+            valid = (int)BitConverter.ToUInt32(buf, 8);
+            iout  = BitConverter.ToUInt32(buf, 12);
+            vout  = BitConverter.ToUInt32(buf, 16);
+            soc   = BitConverter.ToUInt32(buf, 20);
+            hall3 = (int)BitConverter.ToUInt32(buf, 24);
+            hall4 = (int)BitConverter.ToUInt32(buf, 28);
+            ss    = BitConverter.ToUInt32(buf, 32);
+            err   = (int)BitConverter.ToUInt32(buf, 36);
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    void PollTelemetrySnapshot(bool isStartupSeed = false) {
+        ulong stamp; int valid, hall3, hall4, err; uint iout, vout, soc, ss;
+        if (!TryReadSampleV1(out stamp, out valid, out iout, out vout, out soc, out hall3, out hall4, out ss, out err)) return;
+        ulong? prev = lastStamp;
+        lastStamp = stamp;
+        if (isStartupSeed) {
+            bool fresh = false;
+            try {
+                ulong now100ns;
+                QueryInterruptTime(out now100ns);
+                fresh = (now100ns >= stamp && (now100ns - stamp) < 300000000UL); // < 30s old
+            } catch { fresh = (valid != 0); }
+            if (fresh && valid != 0) {
+                seededStartup = true;
+                ReadSampleValues(valid, iout, vout, soc, hall3, hall4, ss, err, true);
+            }
+            return;
+        }
+        if (!prev.HasValue || stamp == prev.Value) return;
+        ReadSampleValues(valid, iout, vout, soc, hall3, hall4, ss, err, false);
     }
 
     int ComputeNextTimeoutMs() {
@@ -384,10 +718,7 @@ class M80pPenDock {
             if (minWait == Timeout.Infinite || clamped < minWait) minWait = clamped;
         };
         if (pending != null) {
-            consider(250 - (now - pending.Since));
-        }
-        if (batteryProcess != null) {
-            consider(batteryProcess.HasExited ? 10 : Math.Min(100, 3500 - (now - readStarted)));
+            consider(pending.MaxWaitMs - (now - pending.Since));
         }
         if (pairProcess != null) {
             consider(pairProcess.HasExited ? 10 : Math.Min(1000, 120000 - (now - pairStarted)));
@@ -401,12 +732,22 @@ class M80pPenDock {
     }
 
     void RunEventLoop() {
+        PowerModeChangedEventHandler powerCb = delegate(object s, PowerModeChangedEventArgs e) {
+            if (e.Mode == PowerModes.Resume) {
+                DisposeBleObjects();
+                StartBatteryRead(false);
+            }
+        };
+        SystemEvents.PowerModeChanged += powerCb;
+
         using (var regEvent = new AutoResetEvent(false)) {
             IntPtr hKey = IntPtr.Zero;
             bool watchingParent = false;
+            WaitHandle[] waitHandles = { regEvent, bleEvent };
             try {
-                // Capture initial stamp once so we only react to genuinely new kernel samples.
-                PollTelemetrySnapshot();
+                // Seed initial dock state if SampleV1 is fresh, and warm BLE battery cache + Notify subscription immediately!
+                PollTelemetrySnapshot(true);
+                StartBatteryRead(false);
 
                 while (true) {
                     if (hKey == IntPtr.Zero) {
@@ -429,27 +770,29 @@ class M80pPenDock {
                         }
                     }
 
-                    // Always read AFTER arming notification so a write concurrent with reading is never lost.
+                    // Always read AFTER arming notification so a concurrent write is never lost.
                     if (!watchingParent) {
-                        PollTelemetrySnapshot();
+                        PollTelemetrySnapshot(false);
                     } else {
-                        // Check if PenTelemetry subkey was just created.
                         IntPtr sub;
                         if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, TelemetrySubKey, 0, KEY_QUERY_VALUE | KEY_NOTIFY, out sub) == 0) {
                             RegCloseKey(hKey);
                             hKey = sub;
                             watchingParent = false;
-                            PollTelemetrySnapshot();
+                            PollTelemetrySnapshot(!seededStartup);
                             continue;
                         }
                     }
 
-                    ReceiveBatteryRead();
                     ReceiveDockPairing();
                     PublishPlacementIfReady();
                     if (pending != null) {
-                        if (pending.Dock == candidate) pending.BleLevel = bleLevel;
-                        if (pending.BleLevel.HasValue || clock.ElapsedMilliseconds - pending.Since >= 250) {
+                        int? curBle, curLast; DateTime? curLastAt; long bleAgeMs; bool inFlight;
+                        GetBleSnapshot(out curBle, out bleAgeMs, out inFlight, out curLast, out curLastAt);
+                        if (curBle.HasValue && bleAgeMs < 15 * 60 * 1000) pending.BleLevel = curBle;
+                        bool liveBleArrived = curBle.HasValue && bleAgeMs < 5000 && !inFlight;
+                        bool timedOut = (clock.ElapsedMilliseconds - pending.Since) >= pending.MaxWaitMs;
+                        if (liveBleArrived || timedOut || (!inFlight && pending.BleLevel.HasValue && (clock.ElapsedMilliseconds - pending.Since) >= 120)) {
                             PublishMove(pending);
                             pending = null;
                         }
@@ -457,16 +800,15 @@ class M80pPenDock {
 
                     int waitMs = ComputeNextTimeoutMs();
                     if (!armed) {
-                        // Only happens if QcomAudio service registry key itself doesn't exist yet.
-                        Thread.Sleep(waitMs == Timeout.Infinite ? 5000 : Math.Min(waitMs, 5000));
+                        bleEvent.WaitOne(waitMs == Timeout.Infinite ? 5000 : Math.Min(waitMs, 5000));
                     } else {
-                        // Zero-polling kernel wait: wakes immediately when QcomAudio.sys updates SampleV1,
-                        // or at the exact pending transition deadline when one is active.
-                        regEvent.WaitOne(waitMs);
+                        // Zero-polling kernel wait: wakes immediately on QcomAudio SampleV1 update or BLE battery completion.
+                        WaitHandle.WaitAny(waitHandles, waitMs);
                     }
                 }
             } finally {
-                StopBatteryRead();
+                SystemEvents.PowerModeChanged -= powerCb;
+                DisposeBleObjects();
                 if (pairProcess != null) {
                     try { if (!pairProcess.HasExited) pairProcess.Kill(); } catch { }
                     try { pairProcess.Dispose(); } catch { }
@@ -477,10 +819,36 @@ class M80pPenDock {
         }
     }
 
+    int RunDiag() {
+        Console.WriteLine("PenAddress(auto/cli)=" + (penAddress ?? "NONE"));
+        ulong stamp; int valid, hall3, hall4, err; uint iout, vout, soc, ss;
+        if (TryReadSampleV1(out stamp, out valid, out iout, out vout, out soc, out hall3, out hall4, out ss, out err)) {
+            Console.WriteLine("SampleV1: stamp={0} valid={1} iout={2} vout={3} soc={4} hall3={5} hall4={6} ss={7} err={8} placement={9}",
+                stamp, valid, iout, vout, soc, hall3, hall4, ss, err, GetPenPlacement(valid, hall3, hall4, err));
+        } else {
+            Console.WriteLine("SampleV1: MISSING");
+        }
+        if (penMac.HasValue) {
+            var sw = Stopwatch.StartNew();
+            int? c = ReadBleBatteryCoreAsync(penMac.Value, false).GetAwaiter().GetResult();
+            long t1 = sw.ElapsedMilliseconds;
+            sw.Restart();
+            int? u = ReadBleBatteryCoreAsync(penMac.Value, true).GetAwaiter().GetResult();
+            long t2 = sw.ElapsedMilliseconds;
+            Console.WriteLine("BLE Cached={0}% ({1}ms) Uncached={2}% ({3}ms) Subscribed={4}",
+                c.HasValue ? c.Value.ToString() : "null", t1,
+                u.HasValue ? u.Value.ToString() : "null", t2, bleSubscribed);
+            DisposeBleObjects();
+        }
+        Console.WriteLine("PersistedLastLevel={0}", lastLevel.HasValue ? (lastLevel.Value + "%") : "null");
+        return 0;
+    }
+
     static int Main(string[] args) {
         string penAddr = null;
         string replay = null;
         bool checkNotification = false;
+        bool diag = false;
 
         for (int i = 0; i < args.Length; i++) {
             string a = args[i];
@@ -490,18 +858,22 @@ class M80pPenDock {
                 replay = args[++i];
             } else if (a == "--check-notification" || a == "-CheckNotification") {
                 checkNotification = true;
+            } else if (a == "--diag") {
+                diag = true;
             }
         }
 
         EnsureAumid();
         if (checkNotification) {
-            string res = SendPenToast("焦点笔", "通知通道测试", true, false);
+            string res = SendPenToast("焦点笔", "通知通道测试", true, false, Guid.NewGuid().ToString("N").Substring(0, 16), false);
             if (res != null) Console.WriteLine(res);
             return 0;
         }
 
         string dir = AppDomain.CurrentDomain.BaseDirectory;
         var watcher = new M80pPenDock(dir, penAddr, replay);
+        if (diag) return watcher.RunDiag();
+
         if (!string.IsNullOrEmpty(replay)) {
             foreach (string line in File.ReadAllLines(replay)) {
                 watcher.ReadSampleLine(line);

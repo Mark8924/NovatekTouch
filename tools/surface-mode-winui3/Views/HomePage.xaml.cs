@@ -25,7 +25,12 @@ public sealed partial class HomePage : Page
             box.ItemsSource = Enumerable.Range(0, 4).Select(HardwareBackend.PenActionLabel).ToArray();
             box.SelectionChanged += (_, _) =>
             {
-                if (!updating && box.SelectedIndex >= 0) HardwareBackend.SetPen(box == Middle, box.SelectedIndex);
+                if (!updating && box.SelectedIndex >= 0)
+                {
+                    bool isMid = box == Middle;
+                    int idx = box.SelectedIndex;
+                    app.Change(_ => { HardwareBackend.SetPen(isMid, idx); return null; });
+                }
             };
         }
         HighResponse.Toggled += (_, _) =>
@@ -57,6 +62,9 @@ public sealed partial class HomePage : Page
         PerfInfo.Text = d.PerfOnline ? "大核频率上限   " + new[] { "2.34 GHz", "2.73 GHz", "3.19 GHz" }[d.Tier]
             : "等待 SM8550Perf 驱动，当前显示保存的设置";
         SurfaceInfo.Text = d.Surface + "    以下设置仅在使用外接屏时生效";
+        bool penBlockedBy144 = d.Rate > 120 && d.TopologyIndex != 3;
+        PenRateHint.Text = "当前 144 Hz 下硬件不支持主动笔书写，使用手写笔请先切换至 120 Hz 或 60 Hz";
+        PenRateHint.Visibility = penBlockedBy144 ? Visibility.Visible : Visibility.Collapsed;
         PenArea.Text = $"数位板有效区域   {d.Area}%";
         area.Select(Array.IndexOf(HardwareBackend.AreaPresets, d.Area));
         Middle.SelectedIndex = d.Middle;
