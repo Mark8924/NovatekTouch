@@ -7,9 +7,9 @@
    <TextBlock x:Name="PageTitle" Style="{ThemeResource TitleTextBlockStyle}"/>
    <Border Style="{StaticResource Card}">
     <StackPanel Spacing="12">
-     <Grid ColumnDefinitions="*,Auto">
+     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
       <TextBlock x:Name="ShowHudSection" VerticalAlignment="Center" Style="{StaticResource Section}"/>
-      <ToggleSwitch Grid.Column="1" x:Name="Master"/>
+      <ToggleSwitch Grid.Column="1" x:Name="Master" HorizontalAlignment="Right" VerticalAlignment="Center"/>
      </Grid>
      <Grid x:Name="Metrics"/>
      <Grid ColumnDefinitions="*,*" ColumnSpacing="24">

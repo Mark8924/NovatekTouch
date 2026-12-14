@@ -18,7 +18,7 @@
    <Border Style="{StaticResource Card}">
     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
      <TextBlock x:Name="WindowedOptSection" Style="{StaticResource Section}" VerticalAlignment="Center"/>
-     <ToggleSwitch Grid.Column="1" x:Name="WindowedGameOpt" VerticalAlignment="Center"/>
+     <ToggleSwitch Grid.Column="1" x:Name="WindowedGameOpt" HorizontalAlignment="Right" VerticalAlignment="Center"/>
     </Grid>
    </Border>
    <Border Style="{StaticResource Card}">

@@ -12,6 +12,7 @@
     <Setter Property="CornerRadius" Value="4"/>
    </Style>
    <Style TargetType="ToggleSwitch" BasedOn="{StaticResource DefaultToggleSwitchStyle}">
+    <Setter Property="MinWidth" Value="0"/>
     <Setter Property="MinHeight" Value="40"/>
     <Setter Property="OnContent" Value=""/>
     <Setter Property="OffContent" Value=""/>

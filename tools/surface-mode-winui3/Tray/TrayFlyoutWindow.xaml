@@ -30,9 +30,9 @@
     <Grid x:Name="Surface"/>
     <TextBlock x:Name="PerfHeader" FontWeight="SemiBold"/>
     <Grid x:Name="Performance"/>
-    <Grid ColumnDefinitions="*,Auto">
+    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
      <TextBlock x:Name="HudHeader" VerticalAlignment="Center" FontWeight="SemiBold"/>
-     <ToggleSwitch x:Name="Master" Grid.Column="1"/>
+     <ToggleSwitch x:Name="Master" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center"/>
     </Grid>
     <Grid x:Name="Metrics"/>
    </StackPanel>
