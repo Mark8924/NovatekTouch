@@ -710,7 +710,7 @@ internal sealed class HardwareBackend {
     static string PrimeCapShortLabel(uint capKhz) {
         if (capKhz == 0U || capKhz >= 3000000U) return Lang.T("性能 (3.19 GHz)", "Performance (3.19 GHz)");
         if (capKhz >= 2500000U) return Lang.T("均衡 (2.73 GHz)", "Balanced (2.73 GHz)");
-        return Lang.T("静音 (2.34 GHz)", "Quiet (2.34 GHz)");
+        return Lang.T("省电 (2.34 GHz)", "Power Saver (2.34 GHz)");
     }
 
     static bool PushTouchHighRespToDriver(bool enabled) {
@@ -1026,9 +1026,9 @@ internal sealed class HardwareBackend {
             uint target;
             if (raw == "full" || raw == "max" || raw == "0") target = PrimeCapFull;
             else if (raw == "balanced" || raw == "cool" || raw == "1") target = PrimeCapBalanced;
-            else if (raw == "quiet" || raw == "battery" || raw == "2") target = PrimeCapQuiet;
+            else if (raw == "saver" || raw == "powersaver" || raw == "quiet" || raw == "battery" || raw == "2") target = PrimeCapQuiet;
             else {
-                Console.Error.WriteLine("Usage: ShengSurfaceMode.exe --perf full|balanced|quiet|status");
+                Console.Error.WriteLine("Usage: ShengSurfaceMode.exe --perf full|balanced|saver|status");
                 return 2;
             }
             SavePrimeCapKhz(target);
