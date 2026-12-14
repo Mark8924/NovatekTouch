@@ -13,7 +13,10 @@
      <Grid x:Name="RefreshRate"/>
      <TextBlock x:Name="ScalingHeader" FontWeight="SemiBold"/>
      <Grid x:Name="Scaling"/>
-     <TextBlock x:Name="OutputHeader" FontWeight="SemiBold"/>
+     <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+      <TextBlock x:Name="OutputHeader" FontWeight="SemiBold" VerticalAlignment="Center"/>
+      <TextBlock x:Name="OutputHint" Grid.Column="1" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" TextWrapping="Wrap" Visibility="Collapsed"/>
+     </Grid>
      <Grid x:Name="Output"/>
     </StackPanel>
    </Border>
@@ -55,10 +58,10 @@
     </StackPanel>
    </Border>
    <Border Style="{StaticResource Card}">
-    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-     <TextBlock x:Name="OglSection" Style="{StaticResource Section}" VerticalAlignment="Center"/>
-     <Button x:Name="GraphicsBtn" Grid.Column="1" Click="Graphics"/>
-    </Grid>
+    <StackPanel Spacing="10">
+     <TextBlock x:Name="OglSection" Style="{StaticResource Section}"/>
+     <Grid x:Name="OglEngine"/>
+    </StackPanel>
    </Border>
    </StackPanel>
   </Grid>

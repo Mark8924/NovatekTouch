@@ -21,7 +21,10 @@
     <Grid x:Name="Resolution"/>
     <Grid x:Name="RefreshRate"/>
     <Grid x:Name="Scaling"/>
-    <TextBlock x:Name="OutputHeader" FontWeight="SemiBold"/>
+    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+     <TextBlock x:Name="OutputHeader" FontWeight="SemiBold" VerticalAlignment="Center"/>
+     <TextBlock x:Name="OutputHint" Grid.Column="1" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Visibility="Collapsed"/>
+    </Grid>
     <Grid x:Name="Output"/>
     <TextBlock x:Name="SurfaceHeader" FontWeight="SemiBold"/>
     <Grid x:Name="Surface"/>

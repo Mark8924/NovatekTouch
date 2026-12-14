@@ -67,6 +67,12 @@ internal sealed class Pills
             checks[i].Visibility = i == index ? Visibility.Visible : Visibility.Collapsed;
         }
     }
+
+    internal void SetEnabled(int index, bool enabled)
+    {
+        if (index >= 0 && index < buttons.Length)
+            buttons[index].IsEnabled = enabled;
+    }
 }
 
 internal sealed class QuickSettings : IDisposable
@@ -85,9 +91,11 @@ internal sealed class QuickSettings : IDisposable
         : new[] { "Off", "Touchpad", "Pen Tablet" };
 
     readonly Pills modes, rates, scaling, topology, surfaces, tiers;
+    readonly TextBlock outputHint;
 
-    internal QuickSettings(Grid display, Grid refresh, Grid scale, Grid output, Grid surface, Grid perf, bool compact)
+    internal QuickSettings(Grid display, Grid refresh, Grid scale, Grid output, Grid surface, Grid perf, bool compact, TextBlock outputHint = null)
     {
+        this.outputHint = outputHint;
         var app = App.Instance;
         modes = new(display, HardwareBackend.Resolutions.Select(d => $"{d.Width}×{d.Height}").ToArray(),
             i => app.Change(_ => HardwareBackend.SetDisplay(resolution: i)),
@@ -103,6 +111,7 @@ internal sealed class QuickSettings : IDisposable
         tiers = new(perf, Tiers, i => app.Change(_ => HardwareBackend.SetTier(i)));
         app.DeviceChanged += Update;
         app.SettingsChanged += ApplyLang;
+        UpdateOutputHint();
         Update();
     }
 
@@ -118,6 +127,15 @@ internal sealed class QuickSettings : IDisposable
         topology.UpdateNames(Outputs);
         surfaces.UpdateNames(SurfaceNames);
         tiers.UpdateNames(Tiers);
+        UpdateOutputHint();
+    }
+
+    void UpdateOutputHint()
+    {
+        if (outputHint == null) return;
+        bool hasExt = App.Instance.Device?.HasExternalDisplay ?? false;
+        outputHint.Text = Lang.T("仅在插入外接显示器时可用", "Requires external display");
+        outputHint.Visibility = hasExt ? Visibility.Collapsed : Visibility.Visible;
     }
 
     void Update()
@@ -126,7 +144,10 @@ internal sealed class QuickSettings : IDisposable
         modes.Select(Array.IndexOf(HardwareBackend.Resolutions, (Math.Max(d.Width, d.Height), Math.Min(d.Width, d.Height))));
         rates.Select(Array.IndexOf(HardwareBackend.Rates, d.Rate));
         scaling.Select(d.StretchFill ? 1 : 0);
-        topology.Select(d.TopologyIndex);
+        topology.Select(d.HasExternalDisplay ? d.TopologyIndex : 0);
+        topology.SetEnabled(0, true);
+        for (int i = 1; i < 4; i++) topology.SetEnabled(i, d.HasExternalDisplay);
+        UpdateOutputHint();
         surfaces.Select(d.Mode);
         tiers.Select(d.Tier);
     }
