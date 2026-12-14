@@ -7,8 +7,8 @@
    <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="12">
     <TextBlock x:Name="PageTitle" Style="{ThemeResource TitleTextBlockStyle}"/>
     <TextBlock Grid.Column="1" x:Name="Volume" VerticalAlignment="Center" FontWeight="SemiBold"/>
-    <ToggleSwitch Grid.Column="2" x:Name="Bypass"/>
-    <Button Grid.Column="3" x:Name="ResetBtn" Click="Reset"/>
+    <ToggleSwitch Grid.Column="2" x:Name="Bypass" VerticalAlignment="Center"/>
+    <Button Grid.Column="3" x:Name="ResetBtn" VerticalAlignment="Center" Click="Reset"/>
    </Grid>
    <TextBlock x:Name="ErrorText" TextWrapping="Wrap" Foreground="{ThemeResource SystemFillColorCriticalBrush}" Visibility="Collapsed"/>
    <Border Style="{StaticResource Card}">
@@ -22,21 +22,23 @@
    <Border Style="{StaticResource Card}">
     <StackPanel Spacing="8">
      <TextBlock x:Name="GainSection" Style="{StaticResource Section}"/>
-     <Grid ColumnDefinitions="*,*" ColumnSpacing="16" RowDefinitions="Auto,Auto">
+     <StackPanel Orientation="Horizontal" Spacing="24">
       <ToggleSwitch x:Name="Limiter"/>
-      <ToggleSwitch Grid.Column="1" x:Name="AutoGain"/>
-      <TextBlock Grid.Row="1" x:Name="GainLabel" VerticalAlignment="Center"/>
-      <Slider Grid.Row="1" Grid.Column="1" x:Name="PreGain" Minimum="-15" Maximum="6" StepFrequency="0.1"/>
+      <ToggleSwitch x:Name="AutoGain"/>
+     </StackPanel>
+     <Grid ColumnDefinitions="Auto,*" ColumnSpacing="16">
+      <TextBlock x:Name="GainLabel" VerticalAlignment="Center"/>
+      <Slider Grid.Column="1" x:Name="PreGain" Minimum="-15" Maximum="6" StepFrequency="0.1"/>
      </Grid>
     </StackPanel>
    </Border>
    <Border Style="{StaticResource Card}">
     <StackPanel Spacing="10">
      <TextBlock x:Name="ParamSection" Style="{StaticResource Section}"/>
-     <Grid ColumnDefinitions="*,*,*" ColumnSpacing="8">
+     <Grid ColumnDefinitions="*,*,Auto" ColumnSpacing="12">
       <ComboBox x:Name="Slot" MinHeight="40" HorizontalAlignment="Stretch"/>
       <ComboBox x:Name="Filter" MinHeight="40" Grid.Column="1" HorizontalAlignment="Stretch"/>
-      <ToggleSwitch x:Name="BandEnabled" Grid.Column="2"/>
+      <ToggleSwitch x:Name="BandEnabled" Grid.Column="2" VerticalAlignment="Center"/>
      </Grid>
      <Grid ColumnDefinitions="*,*,*" ColumnSpacing="8">
       <NumberBox x:Name="Frequency" Minimum="20" Maximum="20000" SmallChange="10" SpinButtonPlacementMode="Inline"/>
