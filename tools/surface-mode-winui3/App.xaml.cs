@@ -1,9 +1,11 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using ShengFpsHud;
+using ShengGraphicsCompat;
 
 namespace ShengControlCenter;
 
@@ -28,6 +30,7 @@ public partial class App : Application
     internal TelemetryBackend.Reading Stats { get; private set; }
     internal event Action DeviceChanged, StatsChanged, SettingsChanged;
     internal string HardwareError { get; private set; }
+    internal bool OglBusy { get; private set; }
     internal bool MainVisible => main.AppWindow.IsVisible;
     internal nint MainHandle => Native.Handle(main);
     internal ElementTheme Theme => Config.IsDark ? ElementTheme.Dark : ElementTheme.Light;
@@ -261,6 +264,39 @@ public partial class App : Application
         catch (Exception ex) { HardwareError = ex.Message; }
         finally { queue.Release(); }
         if (!Exiting) DeviceChanged?.Invoke();
+    }
+
+    internal async Task<string> SwitchOpenGlEngine(bool native)
+    {
+        if (Exiting || OglBusy) return null;
+        if (Device?.Graphics is { } cur && !string.IsNullOrEmpty(cur.AdapterKeyPath) && cur.IsNativeFreedrenoActive == native)
+            return null;
+        OglBusy = true;
+        HardwareError = null;
+        DeviceChanged?.Invoke();
+        string error = null;
+        try
+        {
+            error = await Task.Run(() => CompatManager.TrySetOpenGlEngine(native, out string err) ? null : err);
+            if (error == "NEED_ADMIN")
+            {
+                using var process = Process.Start(new ProcessStartInfo {
+                    FileName = Environment.ProcessPath, UseShellExecute = true, Verb = "runas",
+                    Arguments = "--gfx-set-ogl " + (native ? "freedreno" : "zink")
+                });
+                if (process == null) throw new InvalidOperationException(Lang.T("无法启动管理员进程", "Elevation failed"));
+                await process.WaitForExitAsync();
+                error = process.ExitCode == 0 ? null : Lang.T($"切换失败 ({process.ExitCode})", $"Switch failed ({process.ExitCode})");
+            }
+        }
+        catch (Exception ex) { error = ex.Message; }
+        finally
+        {
+            OglBusy = false;
+            HardwareError = error;
+            Refresh();
+        }
+        return error;
     }
 
     internal void ExitApp()

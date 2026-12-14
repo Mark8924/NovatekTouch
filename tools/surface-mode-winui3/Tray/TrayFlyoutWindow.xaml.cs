@@ -20,7 +20,7 @@ public sealed partial class TrayFlyoutWindow : Window
         createdScale = scale > 0 ? scale : Native.WorkArea().Scale;
         InitializeComponent();
         Native.Floating(this, false);
-        quick = new QuickSettings(Resolution, RefreshRate, Scaling, Output, Surface, Performance, true);
+        quick = new QuickSettings(Resolution, RefreshRate, Scaling, Output, Surface, Performance, true, OutputHint);
         hud = new HudOptions(Master, Metrics, true);
         app.SettingsChanged += ApplyTheme;
         app.StatsChanged += ReadBattery;

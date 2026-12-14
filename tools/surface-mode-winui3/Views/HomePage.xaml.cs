@@ -8,7 +8,7 @@ namespace ShengControlCenter;
 public sealed partial class HomePage : Page
 {
     readonly App app = App.Instance;
-    readonly Pills area, light, posture;
+    readonly Pills area, light, posture, ogl;
     bool updating;
 
     static string[] PostureLabels => Lang.IsZh
@@ -18,12 +18,13 @@ public sealed partial class HomePage : Page
     public HomePage()
     {
         InitializeComponent();
-        new QuickSettings(Resolution, RefreshRate, Scaling, Output, Surface, Performance, false);
+        new QuickSettings(Resolution, RefreshRate, Scaling, Output, Surface, Performance, false, OutputHint);
         area = new(Area, HardwareBackend.AreaPresets.Select(p => p + "%").ToArray(), i =>
             app.Change(_ => { HardwareBackend.SaveAreaPct(HardwareBackend.AreaPresets[i]); return null; }));
         light = new(Backlight, HardwareBackend.BacklightPresets.Select(p => p + "%").ToArray(),
             i => SetLight(HardwareBackend.BacklightPresets[i]));
         posture = new(Posture, PostureLabels, i => app.Change(h => h.SetPosture(i)));
+        ogl = new(OglEngine, new[] { "Zink", "Freedreno" }, i => _ = app.SwitchOpenGlEngine(i == 1));
         foreach (var box in new[] { Middle, Lower })
         {
             box.SelectionChanged += (_, _) =>
@@ -79,7 +80,6 @@ public sealed partial class HomePage : Page
         RepairBtn.Content = Lang.T("修复图标间距", "Fix Icon Spacing");
         posture.UpdateNames(PostureLabels);
         OglSection.Text = Lang.T("OpenGL 引擎", "OpenGL Engine");
-        GraphicsBtn.Content = Lang.T("管理", "Manage");
         updating = false;
     }
 
@@ -100,6 +100,11 @@ public sealed partial class HomePage : Page
         HighResponse.IsOn = d.HighResponse;
         light.Select(Array.IndexOf(HardwareBackend.BacklightPresets, d.Backlight));
         posture.Select(d.Posture);
+        bool oglFound = !string.IsNullOrEmpty(d.Graphics.AdapterKeyPath);
+        ogl.Select(oglFound ? (d.Graphics.IsNativeFreedrenoActive ? 1 : 0) : -1);
+        ogl.SetEnabled(0, oglFound && !app.OglBusy);
+        ogl.SetEnabled(1, oglFound && d.Graphics.HasNativeFreedreno64 && !app.OglBusy);
+        OglEngine.Opacity = app.OglBusy ? 0.6 : 1.0;
         updating = false;
     }
 
@@ -111,5 +116,4 @@ public sealed partial class HomePage : Page
     void Repair(object sender, RoutedEventArgs e) => app.Change(_ => { HardwareBackend.FixDesktopIconSpacing(true); return null; });
     void Pair(object sender, RoutedEventArgs e) => app.Change(_ => HardwareBackend.LaunchFocusPenPairing());
     async void PenSettings(object sender, RoutedEventArgs e) => await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:pen"));
-    void Graphics(object sender, RoutedEventArgs e) => app.Open(2);
 }

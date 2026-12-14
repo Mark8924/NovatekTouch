@@ -18,7 +18,6 @@ public sealed partial class GraphicsCompatPage : Page
     static readonly CompatMode[] Modes = [CompatMode.Auto, CompatMode.DxvkDx9, CompatMode.DxvkDx8, CompatMode.CncDdraw];
     readonly List<GameCompatEntry> games = CompatManager.LoadEntries();
     readonly App app = App.Instance;
-    bool driverBusy;
     bool accelBusy;
     bool windowedOptUpdating;
 
@@ -123,8 +122,11 @@ public sealed partial class GraphicsCompatPage : Page
         var state = app.Device?.Graphics ?? CompatManager.ReadOpenGlState();
         bool found = !string.IsNullOrEmpty(state.AdapterKeyPath);
         bool nativeActive = found && state.IsNativeFreedrenoActive;
-        Zink.IsEnabled = found && !driverBusy;
-        Freedreno.IsEnabled = found && state.HasNativeFreedreno64 && !driverBusy;
+        bool busy = app.OglBusy;
+        Zink.IsEnabled = found && !busy;
+        Freedreno.IsEnabled = found && state.HasNativeFreedreno64 && !busy;
+        Drivers.IsHitTestVisible = !busy;
+        Drivers.Opacity = busy ? 0.6 : 1.0;
         Zink.Content = (!nativeActive && found ? "✓ " : "") + "Zink";
         Freedreno.Content = (nativeActive ? "✓ " : "") + "Freedreno";
         Style accent = Application.Current.Resources["AccentButtonStyle"] as Style;
@@ -137,37 +139,10 @@ public sealed partial class GraphicsCompatPage : Page
 
     async void Switch(bool native)
     {
-        if (driverBusy) return;
-        driverBusy = true;
-        Zink.IsEnabled = false;
-        Freedreno.IsEnabled = false;
-        Drivers.IsHitTestVisible = false;
-        Drivers.Opacity = 0.6;
+        if (app.OglBusy) return;
         SetDriverStatus(null);
-        try
-        {
-            string error = await Task.Run(() => CompatManager.TrySetOpenGlEngine(native, out string err) ? null : err);
-            if (error == "NEED_ADMIN")
-            {
-                using var process = Process.Start(new ProcessStartInfo {
-                    FileName = Environment.ProcessPath, UseShellExecute = true, Verb = "runas",
-                    Arguments = "--gfx-set-ogl " + (native ? "freedreno" : "zink")
-                });
-                if (process == null) throw new InvalidOperationException(Lang.T("无法启动管理员进程", "Elevation failed"));
-                await process.WaitForExitAsync();
-                error = process.ExitCode == 0 ? null : Lang.T($"切换失败 ({process.ExitCode})", $"Switch failed ({process.ExitCode})");
-            }
-            SetDriverStatus(error);
-        }
-        catch (Exception ex) { SetDriverStatus(ex.Message); }
-        finally
-        {
-            driverBusy = false;
-            Drivers.IsHitTestVisible = true;
-            Drivers.Opacity = 1.0;
-            UpdateDriver();
-            app.Refresh();
-        }
+        string error = await app.SwitchOpenGlEngine(native);
+        SetDriverStatus(error);
     }
 
     async Task<bool> Confirm(string title, string message, string yes)

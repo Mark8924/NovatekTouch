@@ -4,6 +4,7 @@
 //   1 = Touchpad (12.4" 1:1 Windows Precision Touchpad)
 //   2 = Pen Tablet (palm-suppressed hover + 8192-level pressure + aspect-ratio aligned)
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -1219,6 +1220,9 @@ internal sealed class HardwareBackend {
     [DllImport("user32.dll")]
     static extern int QueryDisplayConfig(uint flags, ref uint paths, nint pathArray,
         ref uint modes, nint modeArray, out uint topology);
+    [DllImport("user32.dll", EntryPoint = "QueryDisplayConfig")]
+    static extern int QueryDisplayConfigNoTopo(uint flags, ref uint paths, nint pathArray,
+        ref uint modes, nint modeArray, nint topology);
 
     static DEVMODE CurrentDisplay() {
         var dm = new DEVMODE { dmSize = (short)Marshal.SizeOf<DEVMODE>() };
@@ -1241,6 +1245,42 @@ internal sealed class HardwareBackend {
         return -1;
     }
 
+    // Detect whether at least one external display target is physically connected (even in Tablet Only mode).
+    internal static unsafe bool HasExternalDisplay() {
+        const uint QDC_ALL_PATHS = 1;
+        const uint DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS = 6;
+        const uint DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED = 11;
+        const uint DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED = 13;
+        const uint DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL = 0x80000000u;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            if (GetDisplayConfigBufferSizes(QDC_ALL_PATHS, out uint paths, out uint modes) != 0) break;
+            if (paths == 0) return false;
+            fixed (byte* p = new byte[checked(paths * 72)])
+            fixed (byte* m = new byte[checked(Math.Max(modes, 1u) * 64)]) {
+                int result = QueryDisplayConfigNoTopo(QDC_ALL_PATHS, ref paths, (nint)p, ref modes, (nint)m, 0);
+                if (result == 122) continue; // ERROR_INSUFFICIENT_BUFFER on hotplug
+                if (result != 0) break;
+                var availTargets = new HashSet<(long Adapter, uint Target)>();
+                for (uint i = 0; i < paths; i++) {
+                    byte* entry = p + i * 72;
+                    int avail = *(int*)(entry + 60); // targetInfo.targetAvailable
+                    if (avail == 0) continue;
+                    long adapter = *(long*)(entry + 20); // targetInfo.adapterId
+                    uint target = *(uint*)(entry + 28);  // targetInfo.id
+                    uint tech = *(uint*)(entry + 36);    // targetInfo.outputTechnology
+                    bool isInternal = tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL
+                        || tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED
+                        || tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED
+                        || tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS;
+                    if (!isInternal) return true;
+                    availTargets.Add((adapter, target));
+                }
+                return availTargets.Count >= 2;
+            }
+        }
+        return false;
+    }
+
     internal static readonly (int Width, int Height)[] Resolutions = {
         (3048, 2032), (2560, 1706), (1920, 1280), (1524, 1016), (1920, 1080)
     };
@@ -1250,8 +1290,15 @@ internal sealed class HardwareBackend {
     internal static string SetDisplay(int resolution = -1, int rate = -1, int rotation = -1, int topology = -1) {
         int result;
         if (topology >= 0) {
+            if (!HasExternalDisplay()) {
+                if (topology == 0) return null; // Already in Tablet Only mode
+                return Lang.T("仅在插入外接显示器时可用", "Available only when an external display is connected");
+            }
             const uint SDC_APPLY = 0x80;
             result = SetDisplayConfig(0, 0, 0, 0, SDC_APPLY | TopologyIds[topology]);
+            if (result != 0 && !HasExternalDisplay()) {
+                return Lang.T("仅在插入外接显示器时可用", "Available only when an external display is connected");
+            }
         } else {
             var dm = CurrentDisplay();
             if (dm.dmPelsWidth <= 0) return Lang.T("无法读取主显示器模式", "Failed to read display mode");
@@ -1405,7 +1452,7 @@ internal sealed class HardwareBackend {
     }
 
     internal sealed record State(int Width, int Height, int Rate, int Rotation, int TopologyIndex,
-        bool StretchFill,
+        bool HasExternalDisplay, bool StretchFill,
         int Tier, bool PerfOnline, int Mode, string Surface, int Area, bool HighResponse,
         int Middle, int Lower, int Backlight, bool Attached, int Posture, string PostureName,
         ShengGraphicsCompat.OpenGlEngineState Graphics);
@@ -1466,7 +1513,10 @@ internal sealed class HardwareBackend {
         if (ok && (flags & 0x20) != 0)
             surface += $"   {mmX * area / 100:F1} × {mmY * area / 100:F1} mm";
         bool stretch = TryQueryPanelStretchFill(out bool liveStretch) ? liveStretch : LoadSavedPanelStretchFill();
-        return new(w, h, dm.dmDisplayFrequency, dm.dmDisplayOrientation, Topology(), stretch, tier, online,
+        bool hasExternal = HasExternalDisplay();
+        int topo = Topology();
+        if (!hasExternal && topo < 0) topo = 0;
+        return new(w, h, dm.dmDisplayFrequency, dm.dmDisplayOrientation, topo, hasExternal, stretch, tier, online,
             mode, surface, area, LoadSavedTouchHighResp(),
             LoadPenButtonAction(RegPenMiddle, PenActionBarrel), LoadPenButtonAction(RegPenLower, PenActionShortcut),
             brightness, attached, policy, PostureStateLabel(slate), ShengGraphicsCompat.CompatManager.ReadOpenGlState());
