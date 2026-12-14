@@ -81,8 +81,8 @@ internal sealed class QuickSettings : IDisposable
         ? new[] { "仅平板", "复制", "扩展", "仅外接" }
         : new[] { "Tablet Only", "Duplicate", "Extend", "External Only" };
     internal static string[] Tiers => Lang.IsZh
-        ? new[] { "静音", "均衡", "性能" }
-        : new[] { "Quiet", "Balanced", "Performance" };
+        ? new[] { "省电", "均衡", "性能" }
+        : new[] { "Power Saver", "Balanced", "Performance" };
     internal static string[] Scalings => Lang.IsZh
         ? new[] { "保持比例", "拉伸铺满" }
         : new[] { "Aspect Fit", "Stretch" };

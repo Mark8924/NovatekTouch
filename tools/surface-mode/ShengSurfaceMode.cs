@@ -723,7 +723,7 @@ class ShengSurfaceMode : NativeWindow {
     static string PrimeCapShortLabel(uint capKhz) {
         if (capKhz == 0U || capKhz >= 3000000U) return "满血性能 (3.19 GHz)";
         if (capKhz >= 2500000U) return "冷静均衡 (2.73 GHz)";
-        return "静音省电 (2.34 GHz)";
+        return "省电 (2.34 GHz)";
     }
 
     static bool PushTouchHighRespToDriver(bool enabled) {
@@ -1195,7 +1195,7 @@ class ShengSurfaceMode : NativeWindow {
         string[] perfLabels = new string[] {
             "满血性能 (3.19 GHz)",
             "冷静均衡 (2.73 GHz 降温)",
-            "静音省电 (2.34 GHz)"
+            "省电 (2.34 GHz)"
         };
         for (int i = 0; i < PerfCapPresets.Length; i++) {
             uint cap = PerfCapPresets[i];
@@ -2047,7 +2047,7 @@ class ShengSurfaceMode : NativeWindow {
             uint target;
             if (raw == "full" || raw == "max" || raw == "0") target = PrimeCapFull;
             else if (raw == "balanced" || raw == "cool" || raw == "1") target = PrimeCapBalanced;
-            else if (raw == "quiet" || raw == "battery" || raw == "2") target = PrimeCapQuiet;
+            else if (raw == "saver" || raw == "powersaver" || raw == "quiet" || raw == "battery" || raw == "2") target = PrimeCapQuiet;
             else {
                 Console.Error.WriteLine("Usage: ShengSurfaceMode.exe --perf full|balanced|quiet|status");
                 return 2;
