@@ -1,7 +1,14 @@
 param([switch]$Pressure, [switch]$Dock, [switch]$Buttons, [switch]$SurfaceMode, [ValidatePattern('^[0-9A-Fa-f]{12}$')][string]$PenAddress)
 $ErrorActionPreference = 'Stop'
 if (!$Pressure -and !$Dock -and !$Buttons -and !$SurfaceMode) { throw 'Specify -Pressure, -Dock, -Buttons and/or -SurfaceMode' }
-$out = Join-Path (Split-Path $PSScriptRoot) 'out'
+$flat = (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'M80pPenButtons.cs')) -and
+        -not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'pen-buttons\M80pPenButtons.cs'))
+$out = if ($flat) { $PSScriptRoot } else { Join-Path (Split-Path $PSScriptRoot) 'out' }
+function Resolve-ToolFile([string]$NestedRel, [string]$FlatName) {
+    $nested = Join-Path $PSScriptRoot $NestedRel
+    if (Test-Path -LiteralPath $nested) { return $nested }
+    return (Join-Path $PSScriptRoot $FlatName)
+}
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
@@ -57,8 +64,8 @@ if ($Dock) {
     Stop-LegacyPenScript 'Watch-PenDock.ps1'
     Get-Process M80pPenDock -ErrorAction SilentlyContinue | Stop-Process -Force
     New-Item -ItemType Directory -Force $dir | Out-Null
-    Copy-Item "$PSScriptRoot\pen-dock\PenTelemetry.ps1" $dir -Force
-    Copy-Item "$out\M80pPenDock.exe", "$out\ReadPenBattery.exe", "$out\FindFocusPen.exe", "$PSScriptRoot\pen-dock\Watch-PenDock.ps1", "$PSScriptRoot\pen-dock\Get-PenDockState.ps1", "$PSScriptRoot\pen-dock\PenPlacement.ps1" $dir -Force
+    Copy-Item (Resolve-ToolFile 'pen-dock\PenTelemetry.ps1' 'PenTelemetry.ps1') $dir -Force
+    Copy-Item "$out\M80pPenDock.exe", "$out\ReadPenBattery.exe", "$out\FindFocusPen.exe", (Resolve-ToolFile 'pen-dock\Watch-PenDock.ps1' 'Watch-PenDock.ps1'), (Resolve-ToolFile 'pen-dock\Get-PenDockState.ps1' 'Get-PenDockState.ps1'), (Resolve-ToolFile 'pen-dock\PenPlacement.ps1' 'PenPlacement.ps1') $dir -Force
     $key = 'HKCU:\Software\Classes\AppUserModelId\Sheng.M80p.PenDock'
     New-Item $key -Force | Out-Null
     New-ItemProperty $key DisplayName -Value 'Xiaomi Focus Pen' -PropertyType String -Force | Out-Null
@@ -77,7 +84,7 @@ if ($Buttons) {
     if ((Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue).State -eq 'Running') { Stop-ScheduledTask -TaskName $name }
     Get-Process M80pPenButtons -ErrorAction SilentlyContinue | Where-Object Path -eq $target | Stop-Process -Force
     if (!(Test-Path $target) -or $hash -ne (Get-FileHash $target).Hash) { Copy-Item $exe $target -Force }
-    Copy-Item "$PSScriptRoot\pen-buttons\Start-PenButtons.ps1" $dir -Force
+    Copy-Item (Resolve-ToolFile 'pen-buttons\Start-PenButtons.ps1' 'Start-PenButtons.ps1') $dir -Force
     Install-DirectTask $name $target '--watch'
 }
 if ($SurfaceMode) {

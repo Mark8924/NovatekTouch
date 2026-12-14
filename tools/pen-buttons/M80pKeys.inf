@@ -5,7 +5,7 @@ ClassGuid={e2f84ce7-8efa-411c-aa69-97454ca4cb57}
 ExtensionId={23e46be0-f785-4d4a-b13a-68cd28601e06}
 Provider=%Provider%
 CatalogFile=M80pKeys.cat
-DriverVer=12/07/2026,1.0.0.2
+DriverVer=12/14/2026,1.0.1.0
 PnpLockdown=1
 
 [Manufacturer]
@@ -13,6 +13,7 @@ PnpLockdown=1
 
 [Models.NTARM64.10.0...19041]
 %Device%=PenKeys,HID\{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&010022_PID&4d80&Col02
+%BlePmDevice%=PenBlePm,BTHLEDevice\{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&010022_PID&4d80
 
 [PenKeys.NT]
 CopyFiles=DriverFiles
@@ -39,11 +40,19 @@ AddFilter=M80pKeys,,KeyFilter
 [KeyFilter]
 FilterPosition=Lower
 
-[PenKeys.NT.Wdf]
-KmdfService=M80pKeys,Framework
-[Framework]
-KmdfLibraryVersion=1.15
+[PenKeys.NT.HW]
+AddReg=PenPm_AddReg
+
+[PenBlePm.NT]
+
+[PenBlePm.NT.HW]
+AddReg=PenPm_AddReg
+
+[PenPm_AddReg]
+HKR,,"EnhancedPowerManagementEnabled",0x00010001,0
+HKR,,"AllowIdleIrpInD3",0x00010001,0
 
 [Strings]
 Provider="Sheng"
-Device="M80p pen button report filter (local test)"
+Device="Xiaomi Focus Pen Button Report Filter"
+BlePmDevice="Xiaomi Focus Pen BLE HID Power Policy"

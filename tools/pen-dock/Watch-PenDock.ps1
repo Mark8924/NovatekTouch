@@ -76,7 +76,7 @@ function Start-DockPairing($dock) {
         $pairProcess.Dispose()
         $script:pairProcess = $null
     }
-    $arguments = if ($PenAddress) { "--dock-change $PenAddress" } else { '--dock-change' }
+    $arguments = if ($PenAddress) { "--dock-change-strict $PenAddress" } else { '--dock-change' }
     $info = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSScriptRoot 'FindFocusPen.exe'), $arguments)
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
