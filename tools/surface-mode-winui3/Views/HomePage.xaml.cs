@@ -43,6 +43,12 @@ public sealed partial class HomePage : Page
             bool on = HighResponse.IsOn;
             app.Change(_ => { HardwareBackend.SaveTouchHighResp(on); return null; });
         };
+        TouchpadSmooth.Toggled += (_, _) =>
+        {
+            if (updating) return;
+            bool on = TouchpadSmooth.IsOn;
+            app.Change(h => h.SetTouchpadSmooth(on));
+        };
         app.DeviceChanged += Update;
         app.StatsChanged += ReadStats;
         app.SettingsChanged += ApplyLang;
@@ -79,6 +85,10 @@ public sealed partial class HomePage : Page
         PostureBtn.Content = Lang.T("切换形态", "Toggle Posture");
         RepairBtn.Content = Lang.T("修复图标间距", "Fix Icon Spacing");
         posture.UpdateNames(PostureLabels);
+        TouchpadSmooth.OnContent = TouchpadSmooth.OffContent = Lang.T("触控板 288 Hz 平滑增强", "Touchpad 288 Hz Smoothing");
+        TouchpadSmoothHint.Text = Lang.T(
+            "默认关闭（原厂原生触控板）。开启后启用 288 Hz 插值平滑，切换时键盘会短暂重连。",
+            "Off by default (native touchpad). Enables 288 Hz interpolation smoothing and briefly reconnects the keyboard when toggled.");
         OglSection.Text = Lang.T("OpenGL 引擎", "OpenGL Engine");
         updating = false;
     }
@@ -100,6 +110,7 @@ public sealed partial class HomePage : Page
         HighResponse.IsOn = d.HighResponse;
         light.Select(Array.IndexOf(HardwareBackend.BacklightPresets, d.Backlight));
         posture.Select(d.Posture);
+        TouchpadSmooth.IsOn = d.TouchpadSmooth;
         bool oglFound = !string.IsNullOrEmpty(d.Graphics.AdapterKeyPath);
         ogl.Select(oglFound ? (d.Graphics.IsNativeFreedrenoActive ? 1 : 0) : -1);
         ogl.SetEnabled(0, oglFound && !app.OglBusy);

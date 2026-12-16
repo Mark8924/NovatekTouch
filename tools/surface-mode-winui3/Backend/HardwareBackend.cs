@@ -20,6 +20,7 @@ internal sealed class HardwareBackend {
     const string RegKbdBacklight = "KeyboardBacklight";
     const string RegKbdBacklightOn = "KeyboardBacklightOn";
     const string RegSlatePolicy = "SlatePolicy";
+    const string RegTouchpadSmooth = "TouchpadSmooth";
     const string RegTouchHighResp = "TouchHighResponse";
     const string RegPrimeCapKhz = "PrimeCapKhz";
     const uint IoctlPerfSetPrimeCap = 0x80002018U;
@@ -48,6 +49,7 @@ internal sealed class HardwareBackend {
     const byte ReportIdPenArea = 0x0F;
     const byte ReportIdTouchHighResp = 0x10;
     const byte ReportIdKbdBacklight = 0x1F;
+    const byte ReportIdTpSmooth = 0x20;
     const ushort NanosicVendorId = 0x15D9;
     const ushort NanosicProductId = 0x00A3;
     const ushort NanosicBacklightUsagePage = 0xFF56;
@@ -358,6 +360,66 @@ internal sealed class HardwareBackend {
     static string KbdBacklightLabel(int level) {
         if (level <= 0) return Lang.T("关闭 (0%)", "Off (0%)");
         return level + "%";
+    }
+
+    // ---- Nanosic WN8030 Precision Touchpad 288 Hz Smoothing (Feature 0x20, default OFF) ----
+    static bool PushTouchpadSmoothToDriver(string path, bool enabled) {
+        if (path == null) return false;
+        using (var h = OpenHidForFeature(path)) {
+            if (h.IsInvalid) return false;
+            byte[] feat = new byte[] { ReportIdTpSmooth, enabled ? (byte)1 : (byte)0 };
+            return HidD_SetFeature(h, feat, 2);
+        }
+    }
+
+    static bool ReadTouchpadSmoothFromDriver(string path, out bool enabled) {
+        enabled = false;
+        if (path == null) return false;
+        using (var h = OpenHidForFeature(path)) {
+            if (h.IsInvalid) return false;
+            byte[] feat = new byte[] { ReportIdTpSmooth, 0 };
+            if (!HidD_GetFeature(h, feat, 2) || feat[1] > 1) return false;
+            enabled = feat[1] == 1;
+            return true;
+        }
+    }
+
+    internal static bool LoadSavedTouchpadSmooth() {
+        try {
+            using (var k = Registry.CurrentUser.OpenSubKey(RegPath)) {
+                if (k != null) {
+                    object v = k.GetValue(RegTouchpadSmooth);
+                    if (v is int iv) return iv == 1;
+                }
+            }
+        } catch {}
+        try {
+            using (var k = Registry.LocalMachine.OpenSubKey(DriverSlateRegPath)) {
+                if (k != null) {
+                    object v = k.GetValue(RegTouchpadSmooth);
+                    if (v is int iv) return iv == 1;
+                }
+            }
+        } catch {}
+        return false; // Default OFF: native hardware WN8030 PTP passthrough
+    }
+
+    internal static bool SaveTouchpadSmooth(bool enabled) {
+        int val = enabled ? 1 : 0;
+        try {
+            using (var k = Registry.CurrentUser.CreateSubKey(RegPath)) {
+                if (k != null) k.SetValue(RegTouchpadSmooth, val, RegistryValueKind.DWord);
+            }
+        } catch {}
+        try {
+            using (var k = Registry.LocalMachine.CreateSubKey(DriverSlateRegPath)) {
+                if (k != null) {
+                    k.SetValue(RegTouchpadSmooth, val, RegistryValueKind.DWord);
+                    return true;
+                }
+            }
+        } catch {}
+        return false;
     }
 
     // ---- Tablet / Desktop Posture (PNP0C60 + NanosicKeyboard SlatePolicy + Icon Spacing) ----
@@ -1100,6 +1162,40 @@ internal sealed class HardwareBackend {
             Console.WriteLine("Posture policy set: {0}, current={1}, toggleOk={2}", SlatePolicyArgName(nextPol), after == 0 ? "tablet" : "desktop", ok ? 1 : 0);
             return ok ? 0 : 3;
         }
+        if (args.Length >= 1 && args[0].Equals("--touchpad-smooth", StringComparison.OrdinalIgnoreCase)) {
+            string kbdPath = FindBacklightHidPath();
+            bool live = false;
+            bool hasLive = (kbdPath != null && ReadTouchpadSmoothFromDriver(kbdPath, out live));
+            bool savedSmooth = LoadSavedTouchpadSmooth();
+            if (args.Length == 1 || args[1].Equals("status", StringComparison.OrdinalIgnoreCase)) {
+                Console.WriteLine("touchpadSmooth={0} saved={1}",
+                    hasLive ? (live ? "on" : "off") : (kbdPath == null ? "detached" : "unsupported"),
+                    savedSmooth ? "on" : "off");
+                return hasLive ? 0 : 1;
+            }
+            string raw = args[1].Trim().ToLowerInvariant();
+            bool target;
+            if (raw == "1" || raw == "on" || raw == "enable" || raw == "true") target = true;
+            else if (raw == "0" || raw == "off" || raw == "disable" || raw == "false") target = false;
+            else if (raw == "toggle") target = !(hasLive ? live : savedSmooth);
+            else {
+                Console.Error.WriteLine("Usage: ShengSurfaceMode.exe --touchpad-smooth on|off|toggle|status");
+                return 2;
+            }
+            SaveTouchpadSmooth(target);
+            bool pushed = (kbdPath != null) && PushTouchpadSmoothToDriver(kbdPath, target);
+            PostMessage(new IntPtr(0xFFFF), WmSyncMsg, IntPtr.Zero, IntPtr.Zero);
+            if (kbdPath == null) {
+                Console.WriteLine("Touchpad 288 Hz smoothing saved: {0} (keyboard detached; will apply on attach)", target ? "on" : "off");
+                return 0;
+            }
+            if (!pushed) {
+                Console.Error.WriteLine("Saved touchpadSmooth={0}, but NanosicKeyboard HID feature 0x20 rejected the request.", target ? "on" : "off");
+                return 3;
+            }
+            Console.WriteLine("Touchpad 288 Hz smoothing set: {0}", target ? "on" : "off");
+            return 0;
+        }
         if (args.Length >= 1 && args[0].Equals("--backlight", StringComparison.OrdinalIgnoreCase)) {
             string kbdPath = FindBacklightHidPath();
             int live = -1;
@@ -1454,14 +1550,27 @@ internal sealed class HardwareBackend {
     internal sealed record State(int Width, int Height, int Rate, int Rotation, int TopologyIndex,
         bool HasExternalDisplay, bool StretchFill,
         int Tier, bool PerfOnline, int Mode, string Surface, int Area, bool HighResponse,
-        int Middle, int Lower, int Backlight, bool Attached, int Posture, string PostureName,
+        int Middle, int Lower, int Backlight, bool Attached, bool TouchpadSmooth, int Posture, string PostureName,
         ShengGraphicsCompat.OpenGlEngineState Graphics);
 
     bool attached;
+    long lastTpSmoothSwitchTick;
 
     internal void SetBacklight(int level) {
         SaveKbdBacklight(level);
         attached = false; // force reapply on this sync
+    }
+
+    internal string SetTouchpadSmooth(bool enabled) {
+        SaveTouchpadSmooth(enabled);
+        string path = FindBacklightHidPath();
+        if (path == null) return null;
+        lastTpSmoothSwitchTick = Environment.TickCount64;
+        if (PushTouchpadSmoothToDriver(path, enabled)) {
+            attached = false; // reapply saved backlight after child HID PDO finishes re-enumerating
+            return null;
+        }
+        return Lang.T("已保存，需更新 NanosicKeyboard 驱动生效", "Saved; update NanosicKeyboard driver to apply live");
     }
 
     internal string SetPosture(int policy) {
@@ -1482,11 +1591,19 @@ internal sealed class HardwareBackend {
     // Called serially from the hardware queue, including on display and keyboard changes.
     internal State Sync() {
         int saved = LoadSavedKbdBacklight();
+        bool savedSmooth = LoadSavedTouchpadSmooth();
         string path = FindBacklightHidPath();
-        if (path != null && !attached && saved >= 0) PushBacklightToDriver(path, saved);
-        attached = path != null;
-        int brightness = attached && ReadBacklightFromDriver(path, out int live) ? live :
-            (attached && saved < 0 ? 40 : saved);
+        bool smoothSettling = lastTpSmoothSwitchTick != 0 && (Environment.TickCount64 - lastTpSmoothSwitchTick) < 1500;
+        bool triggeredSmoothSwap = false;
+        if (path != null && !attached && !smoothSettling && saved >= 0) PushBacklightToDriver(path, saved);
+        if (path != null && !smoothSettling &&
+            ReadTouchpadSmoothFromDriver(path, out bool liveSmooth) && liveSmooth != savedSmooth) {
+            lastTpSmoothSwitchTick = Environment.TickCount64;
+            triggeredSmoothSwap = PushTouchpadSmoothToDriver(path, savedSmooth);
+        }
+        attached = path != null && !smoothSettling && !triggeredSmoothSwap;
+        int brightness = path != null && ReadBacklightFromDriver(path, out int live) ? live :
+            (path != null && saved < 0 ? 40 : saved);
 
         int policy = LoadSavedSlatePolicy();
         if (policy != PolicyAuto)
@@ -1519,7 +1636,7 @@ internal sealed class HardwareBackend {
         return new(w, h, dm.dmDisplayFrequency, dm.dmDisplayOrientation, topo, hasExternal, stretch, tier, online,
             mode, surface, area, LoadSavedTouchHighResp(),
             LoadPenButtonAction(RegPenMiddle, PenActionBarrel), LoadPenButtonAction(RegPenLower, PenActionShortcut),
-            brightness, attached, policy, PostureStateLabel(slate), ShengGraphicsCompat.CompatManager.ReadOpenGlState());
+            brightness, attached, savedSmooth, policy, PostureStateLabel(slate), ShengGraphicsCompat.CompatManager.ReadOpenGlState());
     }
 
     internal static void NotifyLegacy() => PostMessage(new IntPtr(0xffff), WmSyncMsg, 0, 0);
