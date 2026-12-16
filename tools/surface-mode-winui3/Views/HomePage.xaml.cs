@@ -85,10 +85,7 @@ public sealed partial class HomePage : Page
         PostureBtn.Content = Lang.T("切换形态", "Toggle Posture");
         RepairBtn.Content = Lang.T("修复图标间距", "Fix Icon Spacing");
         posture.UpdateNames(PostureLabels);
-        TouchpadSmooth.OnContent = TouchpadSmooth.OffContent = Lang.T("触控板 288 Hz 平滑增强", "Touchpad 288 Hz Smoothing");
-        TouchpadSmoothHint.Text = Lang.T(
-            "默认关闭（原厂原生触控板）。开启后启用 288 Hz 插值平滑，切换时键盘会短暂重连。",
-            "Off by default (native touchpad). Enables 288 Hz interpolation smoothing and briefly reconnects the keyboard when toggled.");
+        TouchpadSmooth.OnContent = TouchpadSmooth.OffContent = Lang.T("触控板平滑增强", "Touchpad Smoothing");
         OglSection.Text = Lang.T("OpenGL 引擎", "OpenGL Engine");
         updating = false;
     }
