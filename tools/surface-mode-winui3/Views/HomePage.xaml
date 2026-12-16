@@ -55,10 +55,7 @@
       <Button x:Name="RepairBtn" Click="Repair"/>
      </StackPanel>
      <Grid x:Name="Posture"/>
-     <StackPanel Spacing="2">
-      <ToggleSwitch x:Name="TouchpadSmooth"/>
-      <TextBlock x:Name="TouchpadSmoothHint" Style="{StaticResource Note}" FontSize="12"/>
-     </StackPanel>
+     <ToggleSwitch x:Name="TouchpadSmooth"/>
     </StackPanel>
    </Border>
    <Border Style="{StaticResource Card}">
